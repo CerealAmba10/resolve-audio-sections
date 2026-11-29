@@ -7,7 +7,7 @@ import os
 import random
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 PINK, WHITE, CYAN = (254, 78, 200), (255, 255, 255), (39, 179, 255)
 KOMIKA = ('KOMIKAX.ttf', 'KOMIKAX_.ttf', 'Komika Axis.ttf')
@@ -142,13 +142,15 @@ def styled(lines, font, size, fill, outline, spacing=1.0, bold=0.025, ring=0.07,
     return block
 
 
-# Where each element sits: centre (x, y) as fractions of the frame, a size multiplier, rotation in degrees.
-# The extra text also carries its words in 'value'.
+# Where each element sits: centre (x, y) as fractions of the frame, a size multiplier, rotation in degrees,
+# and the text colours. The extra text also carries its words in 'value'. 'filter' tints the picture.
 DEFAULT_LAYOUT = {
-    'title': dict(x=0.30, y=0.24, size=1.0, angle=3.0, visible=True),
-    'label': dict(x=0.84, y=0.13, size=1.0, angle=0.0, visible=True),
+    'title': dict(x=0.30, y=0.24, size=1.0, angle=3.0, visible=True, fill='#fe4ec8', outline='#ffffff'),
+    'label': dict(x=0.84, y=0.13, size=1.0, angle=0.0, visible=True, fill='#ffffff', outline='#27b3ff'),
     'logo': dict(x=0.87, y=0.79, size=1.0, angle=0.0, visible=True),
-    'text': dict(x=0.17, y=0.87, size=1.0, angle=0.0, visible=True, value=''),
+    'character': dict(x=0.74, y=0.58, size=1.0, angle=0.0, visible=True, flip=False),
+    'text': dict(x=0.17, y=0.87, size=1.0, angle=0.0, visible=True, value='', fill='#ffffff', outline='#000000'),
+    'filter': dict(color='#ff3fa4', strength=0.0),
 }
 ELEMENTS = tuple(DEFAULT_LAYOUT)
 MAX_TEXT_LINES = 3
@@ -167,14 +169,26 @@ def layout_with(layout=None, **changes):
 
 def mirrored(layout):
     """Left-right mirror image of a layout (positions and tilts)."""
-    return {kind: dict(spec, x=round(1 - spec['x'], 4), angle=-spec['angle']) for kind, spec in layout_with(layout).items()}
+    flipped = {kind: dict(spec, x=round(1 - spec['x'], 4), angle=-spec['angle']) if 'x' in spec else dict(spec)
+               for kind, spec in layout_with(layout).items()}
+    flipped['character']['flip'] = not flipped['character'].get('flip')       # the person turns to face the other way
+    return flipped
+
+
+def for_job(layout, job):
+    """The layout with a thumbnail's own dealt title colour, if it has one."""
+    return layout_with(layout, title=dict(fill=job['title_color'])) if job.get('title_color') else layout
+
+
+def rgb(color):
+    return ImageColor.getrgb(color)[:3]
 
 
 def _tilted(block, angle):
     return block.rotate(angle, resample=Image.BICUBIC, expand=True) if angle else block
 
 
-def _title_block(title, width, height, scale, font_path):
+def _title_block(title, width, height, scale, font_path, fill=PINK, outline=WHITE):
     """Pink title wrapped to fit its box (three lines like the example, four if it must)."""
     draw = ImageDraw.Draw(Image.new('L', (1, 1)))
     box_w, box_h = width * 0.5 * scale, height * 0.45 * scale
@@ -189,29 +203,37 @@ def _title_block(title, width, height, scale, font_path):
     sizes = range(max(10, round(height * 0.16 * scale)), 8, -2)
     font, lines = next((fit for s in sizes if s >= height * 0.08 * scale for fit in [fits(s, 3)] if fit), None) or         next(fit for s in sizes for fit in [fits(s, 4) or (s <= 10 and fits(s, 99))] if fit)
     size = font.size * 2       # drawn at double size; scaled down after tilting so the edges stay crisp
-    return styled(lines, ImageFont.truetype(font_path, size), size, PINK, WHITE, spacing=0.95, bold=0.04, top_glow=0.55)
+    return styled(lines, ImageFont.truetype(font_path, size), size, fill, outline, spacing=0.95, bold=0.04, top_glow=0.55)
 
 
 def element_block(kind, spec, content, width, height, fonts):
     """One element drawn, sized and tilted, ready to paste centred on its position (cached apart from position)."""
-    key = (kind, content, round(spec['size'], 3), round(spec['angle'], 2), width, height, fonts)
+    key = (kind, content, round(spec['size'], 3), round(spec['angle'], 2), width, height, fonts,
+           spec.get('fill'), spec.get('outline'), spec.get('flip'))
     if key in _blocks:
         return _blocks[key]
     if len(_blocks) > 400:
         _blocks.clear()
     title_font, label_font = fonts
+    fill, outline = (rgb(spec[k]) if spec.get(k) else None for k in ('fill', 'outline'))
     block = None
     if kind == 'title' and content:
-        block = _title_block(content.upper(), width, height, spec['size'], title_font)
+        block = _title_block(content.upper(), width, height, spec['size'], title_font, fill or PINK, outline or WHITE)
     elif kind == 'label' and content:
         size = round(height * 0.075 * spec['size']) * 2
-        block = styled([content.upper()], ImageFont.truetype(label_font, size), size, WHITE, CYAN, bold=0.04)
+        block = styled([content.upper()], ImageFont.truetype(label_font, size), size, fill or WHITE, outline or CYAN, bold=0.04)
     elif kind == 'text' and content:
         size = round(height * 0.11 * spec['size']) * 2
         impact = installed(('impact.ttf',)) or label_font
         lines = [line for line in content.splitlines() if line.strip()][:MAX_TEXT_LINES] or [content]
-        block = styled(lines, ImageFont.truetype(impact, size), size, WHITE, (0, 0, 0), spacing=1.05, bold=0, outer=0.06,
+        block = styled(lines, ImageFont.truetype(impact, size), size, fill or WHITE, outline or (0, 0, 0), spacing=1.05, bold=0, outer=0.06,
                        glow=0.04, glow_strength=0.35, rim_alpha=0)
+    elif kind == 'character' and content:
+        picture = Image.open(content).convert('RGBA')
+        tall = max(2, round(height * 0.85 * spec['size'])) * 2
+        block = picture.resize((max(2, round(picture.width * tall / picture.height)), tall), Image.LANCZOS)
+        if spec.get('flip'):
+            block = ImageOps.mirror(block)
     elif kind == 'logo' and content:
         picture = Image.open(content).convert('RGBA')
         tall = max(2, round(height * 0.22 * spec['size'])) * 2
@@ -223,36 +245,45 @@ def element_block(kind, spec, content, width, height, fonts):
     return block
 
 
-def compose(background, title, label, width, height, layout=None, logo=None, font_path=None, label_font=None):
+def compose(background, title, label, width, height, layout=None, logo=None, font_path=None, label_font=None,
+            character=None):
     """The thumbnail frame and each visible element's box {kind: (left, top, right, bottom)} in pixels.
-    `label` (e.g. "TEASER: 12") and the extra text are left off when empty; fonts default to Komika Axis."""
+    `label` (e.g. "TEASER: 12") and the extra text are left off when empty; fonts default to Komika Axis.
+    `character` is a cut-out picture (transparent PNG) drawn over the background, behind everything else."""
     fonts = (font_path or find_font('title')[0], label_font or find_font('label')[0])
     layout = layout_with(layout)
-    key = (str(background), width, height)
+    tint, strength = layout['filter']['color'], min(1.0, max(0.0, float(layout['filter']['strength'])))
+    key = (str(background), width, height, tint, strength)
     if key not in _backgrounds:
         if len(_backgrounds) > 8:
             _backgrounds.clear()
-        _backgrounds[key] = cover(Image.open(background), width, height)
+        picture = cover(Image.open(background), width, height)
+        if strength:
+            picture = Image.blend(picture, Image.new('RGB', picture.size, rgb(tint)), strength)
+        _backgrounds[key] = picture
     frame = _backgrounds[key].copy()
-    contents = dict(title=title or '', label=label or '', logo=str(logo) if logo else '', text=layout['text'].get('value', ''))
+    contents = dict(title=title or '', label=label or '', logo=str(logo) if logo else '', text=layout['text'].get('value', ''),
+                    character=str(character) if character else '')
     boxes = {}
-    for kind in ('logo', 'text', 'title', 'label'):
+    for kind in ('character', 'logo', 'text', 'title', 'label'):
         spec = layout[kind]
         block = spec['visible'] and element_block(kind, spec, contents[kind], width, height, fonts)
         if block:
             left, top = round(spec['x'] * width - block.width / 2), round(spec['y'] * height - block.height / 2)
             # Nudge back inside the frame if the visible part would spill over an edge (three lines of text, a big logo).
             x0, y0, x1, y1 = block.getbbox() or (0, 0, block.width, block.height)
-            left = min(max(left, -x0), width - x1)
-            top = min(max(top, -y0), height - y1)
+            if kind != 'character':          # a person may be cropped by the frame edge, like a photo
+                left = min(max(left, -x0), width - x1)
+                top = min(max(top, -y0), height - y1)
             frame.paste(block, (left, top), block)
             boxes[kind] = (left, top, left + block.width, top + block.height)
     return frame, boxes
 
 
-def render(background, title, label, width, height, font_path=None, label_font=None, layout=None, logo=None):
+def render(background, title, label, width, height, font_path=None, label_font=None, layout=None, logo=None,
+           character=None):
     """The thumbnail frame (see compose)."""
-    return compose(background, title, label, width, height, layout, logo, font_path, label_font)[0]
+    return compose(background, title, label, width, height, layout, logo, font_path, label_font, character)[0]
 
 
 if __name__ == '__main__':

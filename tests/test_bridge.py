@@ -31,7 +31,9 @@ timeline = {GetName=function() return 'Edit' end, GetUniqueId=function() return 
     GetTrackName=function(self, kind, i) return kind .. ' ' .. i end, GetIsTrackEnabled=function() return true end,
     GetTrackSubType=function() return 'stereo' end}
 rendering, jobs, settings_log = false, {}, {}
-project = {GetName=function() return 'P' end, IsRenderingInProgress=function() local r = rendering; rendering = false; return r end,
+status_calls = 0
+project = {GetName=function() return 'P' end,
+    IsRenderingInProgress=function() if slow_jobs then return false end; local r = rendering; rendering = false; return r end,
     GetCurrentTimeline=function() return timeline end, SetCurrentTimeline=function() return true end,
     GetRenderJobList=function() return {{OutputFilename='Other 7.mp4'}} end,
     LoadRenderPreset=function() return true end, SetCurrentRenderMode=function() return true end,
@@ -40,7 +42,11 @@ project = {GetName=function() return 'P' end, IsRenderingInProgress=function() l
     AddRenderJob=function() table.insert(jobs, 'job' .. #jobs + 1); return jobs[#jobs] end,
     DeleteRenderJob=function() return true end,
     StartRendering=function(self, ids) started = ids; rendering = true; return true end,
-    GetRenderJobStatus=function() return {JobStatus='Complete', CompletionPercentage=100} end}
+    GetRenderJobStatus=function(self, id)
+        if not slow_jobs then return {JobStatus='Complete', CompletionPercentage=100} end
+        status_calls = status_calls + 1
+        return {JobStatus=status_calls > tonumber(id:sub(4)) * 6 and 'Complete' or 'Rendering', CompletionPercentage=50}
+    end}
 resolve = {GetProjectManager=function() return {GetCurrentProject=function() return project end,
     SaveProject=function() return true end} end}
 appended, colors, linked, markers, video_tracks = {}, {}, {}, {}, 1
@@ -121,6 +127,16 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual([(s['MarkIn'], s['MarkOut'], s['CustomName'], s['SelectAllFrames']) for s in log],
                          [(87000, 88199, 'v 1', False), (89000, 90720, 'v 2', False)])
         self.assertEqual(list(g.started.values()), ['job1', 'job2'])
+
+    def test_waits_for_every_job_when_resolve_pauses_between_jobs(self):
+        def respond(home, request, g):
+            if not g.slow_jobs:
+                g.slow_jobs = True
+                write_state(home, request['id'], 'ready', preset='p', output='C:/out',
+                            jobs=[dict(name=f'v {n}', mark_in=86400 + n, mark_out=86401 + n) for n in range(3)])
+        g, result = self.run_bridge(respond)
+        self.assertEqual(result['status'], 'complete', result)
+        self.assertGreater(g.status_calls, 3 * 6)
 
     def test_cancel_in_editor_queues_nothing(self):
         g, _ = self.run_bridge(lambda home, request, g: write_state(home, request['id'], 'cancelled'))

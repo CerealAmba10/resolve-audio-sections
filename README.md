@@ -124,6 +124,13 @@ pictures beside the videos too.
 Add a **Logo** picture and **Extra text** of up to three lines (Impact, white with a black outline) if
 you like.
 
+Pick several files at once for **Background** to mix pictures, and add **Character** pictures (cut-outs of
+a person as transparent PNGs) to stand in every thumbnail. **Title colours**: click **+** to add a colour,
+click a swatch to remove it; one colour is used for every title. With several backgrounds, character
+pictures or title colours, each clip gets one at random (all are used before any repeats) and keeps it.
+To cut a person out of a photo, open it in Windows Paint or Photos, use **Remove background**, and save it
+as PNG.
+
 Click **Edit thumbnails** to lay them out at any time, or just click Render: a review window
 shows every thumbnail as it will be made. Pick a thumbnail on the
 left; in the large preview drag the title, TEASER label, logo or extra text to move it, and set its size,
@@ -131,6 +138,13 @@ tilt and visibility on the right. **All thumbnails** changes the batch layout; *
 adjusts one outlier (**Mirror this thumbnail** flips one left to right, **Reset** returns it to the
 batch). The batch layout is remembered for the project. **Next TEASER #** shows where the numbering continues for this timeline; **Reset to 1** starts
 it again. File numbers still follow the files already in the export folder.
+
+Under the preview, click a picture to use it as the background: your backgrounds, **Add picture…** for
+any other file, and screencaps taken every few minutes of the timeline (up to 48). **Each thumbnail: a
+screencap from its clip** gives every thumbnail the screencap nearest the middle of its clip. **Fill** and
+**Outline** colour the selected text, **Next character** swaps the person, and **Colour filter on the
+picture** lays a light tint of any colour over the background (0 = off). All of these follow **All
+thumbnails** / **This thumbnail only**.
 
 To change a thumbnail's words, double-click the title, TEASER label or extra text in the preview (or pick
 it on the right) and type in the text box. Title and label text change that thumbnail only; **New random

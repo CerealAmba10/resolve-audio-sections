@@ -21,7 +21,7 @@ import detection as d
 from editor import Editor
 import updater
 from media import finish_full, frame_count, make_teaser, resource_path, video_size
-from thumbnail import deal_titles, load_titles, render as render_thumbnail
+from thumbnail import deal_titles, for_job, load_titles, render as render_thumbnail
 
 PRESET = 'Audio Sections High'
 SETTINGS_SCHEMA = 2      # bump when cutting defaults change, so saved old values are reset
@@ -135,12 +135,13 @@ def _finish_clip(batch, job, full, frames, fps, output, thumb, seconds, folder):
     if thumb:
         width, height = video_size(full)
         label = job.get('label') or ('' if job.get('whole') else f"TEASER: {job['teaser_index']}")
-        layout = job.get('layout') or thumb.get('layout')
+        layout = for_job(job.get('layout') or thumb.get('layout'), job)
         teaser_thumb, full_thumb = folder / (job['teaser'] + '.png'), folder / (job['name'] + '.png')
         fonts = dict(font_path=thumb.get('title_font') or None, label_font=thumb.get('label_font') or None,
-                     layout=layout, logo=thumb.get('logo') or None)
-        render_thumbnail(thumb['background'], job.get('title', ''), label, width, height, **fonts).save(teaser_thumb)
-        render_thumbnail(thumb['background'], job.get('title', ''), label if thumb.get('full_label') or job.get('whole') else '',
+                     layout=layout, logo=thumb.get('logo') or None, character=job.get('character') or None)
+        background = job.get('background') or thumb['background']
+        render_thumbnail(background, job.get('title', ''), label, width, height, **fonts).save(teaser_thumb)
+        render_thumbnail(background, job.get('title', ''), label if thumb.get('full_label') or job.get('whole') else '',
                          width, height, **fonts).save(full_thumb)
     make_teaser(full, output / (job['teaser'] + '.mp4'), job.get('teaser_frames', batch['teaser_frames']), fps,
                 batch['fade'], teaser_thumb, seconds)
@@ -349,7 +350,9 @@ class Worker:
         remembered = self.settings.setdefault('projects', {}).setdefault(project_key(self.request), {})
         remembered.update(stem=stem, output=output)
         if thumb:
-            remembered.update(thumb_background=thumb['background'], thumb_titles=thumb['titles'],
+            remembered.update(thumb_background='|'.join(thumb.get('backgrounds') or [thumb['background']]),
+                              thumb_characters='|'.join(thumb.get('characters') or []),
+                              thumb_title_colors=' '.join(thumb.get('title_colors') or []), thumb_titles=thumb['titles'],
                               thumb_seconds=thumb['seconds'], thumb_full_label=thumb['full_label'],
                               title_font=thumb.get('title_font', ''), label_font=thumb.get('label_font', ''),
                               thumb_logo=thumb.get('logo', ''), thumb_layout=thumb.get('layout'),
@@ -400,7 +403,11 @@ class Worker:
                     return self.events.put(('finished', warnings))
                 job = next(j for j in batch['jobs'] if j['name'] == name)
                 self.events.put(('teaser', name))
-                warning = finish_clip(batch, job)
+                try:
+                    warning = finish_clip(batch, job)
+                except Exception as error:      # one bad clip must not stop the teasers of the rest
+                    warning = f"{job['name']}: {error}"
+                    log(self.home, f'teaser failed: {warning}')
                 warnings += [warning] if warning else []
                 self.events.put(('teaser_done', job['teaser']))
         except Exception as error:

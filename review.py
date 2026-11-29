@@ -1,35 +1,47 @@
-"""Thumbnail layout editor shown before rendering: drag, size and tilt the title, TEASER label, logo and extra
-text in a large preview, for the whole batch or for one thumbnail at a time."""
+"""Thumbnail layout editor shown before rendering: drag, size, tilt and colour the title, TEASER label, logo and
+extra text in a large preview, tint the picture or swap it for a screencap, for the whole batch or one thumbnail."""
+import queue
 import random
+import threading
 import tkinter as tk
-from tkinter import ttk
+from pathlib import Path
+from tkinter import colorchooser, filedialog, ttk
 
-from PIL import ImageTk
+from PIL import Image, ImageTk
 
-from thumbnail import compose, layout_with, load_titles, mirrored
+from thumbnail import compose, for_job, layout_with, load_titles, mirrored
 
 TILE_W, TILE_H = 224, 126
 VIEW_W, VIEW_H = 864, 486
-NAMES = (('title', 'Title'), ('label', 'TEASER'), ('logo', 'Logo'), ('text', 'Extra text'))
+SHOT_W, SHOT_H = 128, 72
+NAMES = (('title', 'Title'), ('label', 'TEASER'), ('character', 'Character'), ('logo', 'Logo'), ('text', 'Extra text'))
+
+
+def clock(seconds):
+    seconds = int(seconds)
+    return f'{seconds // 3600}:{seconds // 60 % 60:02d}:{seconds % 60:02d}'
 
 
 class ThumbnailReview:
-    def __init__(self, master, jobs, thumb, on_render, on_back, finish_label=None):
+    def __init__(self, master, jobs, thumb, on_render, on_back, finish_label=None, screencaps=None):
         """`jobs` carry name, title and teaser_index; a job's own layout goes in job['layout'], the batch layout in
-        thumb['layout']. Both are changed in place."""
+        thumb['layout'], a job's own background in job['background']. All are changed in place. `screencaps` are
+        (timeline seconds, source, source seconds, JPEG path) frames grabbed in the background as alternate pictures."""
         self.jobs, self.thumb, self.on_render, self.on_back = jobs, thumb, on_render, on_back
         thumb['layout'] = layout_with(thumb.get('layout'))
         self.current, self.boxes, self.drag, self.quiet, self.queued = 0, {}, None, False, False
         self.tile_images, self.tiles, self.pending, self.filling = {}, [], [], False
+        self.screencaps, self.picture_file, self.closed = screencaps or [], thumb['background'], False
+        self.shot_images, self.shot_tiles, self.grabbed = {}, {}, queue.Queue()
 
         self.win = tk.Toplevel(master)
         self.win.title('Review thumbnails')
-        self.win.geometry(f'{TILE_W + VIEW_W + 330}x{VIEW_H + 170}')
+        self.win.geometry(f'{TILE_W + VIEW_W + 330}x{VIEW_H + 320}')
         self.win.protocol('WM_DELETE_WINDOW', self.back)
         self.win.lift()
         self.win.focus_force()
         ttk.Label(self.win, padding=(14, 10, 14, 4), text=f'{len(jobs)} thumbnails. Pick one on the left; drag things in '
-                  'the preview to move them, double-click one to change its text, and use the controls on the right for size and tilt.').pack(anchor='w')
+                  'the preview to move them, double-click one to change its text; size, tilt and colours are on the right.').pack(anchor='w')
         body = ttk.Frame(self.win, padding=(14, 4))
         body.pack(fill='both', expand=True)
 
@@ -56,8 +68,31 @@ class ThumbnailReview:
             self.tiles.append((picture, caption))
             self.pending.append(n)
 
-        self.view = tk.Canvas(body, width=VIEW_W, height=VIEW_H, background='#111', highlightthickness=0, cursor='fleur')
-        self.view.pack(side='left', padx=12, anchor='n')
+        center = ttk.Frame(body)
+        center.pack(side='left', padx=12, anchor='n')
+        self.view = tk.Canvas(center, width=VIEW_W, height=VIEW_H, background='#111', highlightthickness=0, cursor='fleur')
+        self.view.pack()
+        shelf = ttk.Frame(center)
+        shelf.pack(fill='x', pady=(8, 0))
+        head = ttk.Frame(shelf)
+        head.pack(fill='x')
+        every = self.screencaps[1][0] - self.screencaps[0][0] if len(self.screencaps) > 1 else 0
+        ttk.Label(head, text='Picture: click one (follows "Changes apply to")'
+                  + (f". Screencaps every {f'{every / 60:.0f} min' if every >= 60 else f'{every:.0f} s'} of the timeline."
+                     if every else '.')).pack(side='left')
+        self.own_button = ttk.Button(head, text='Each thumbnail: a screencap from its clip', state='disabled',
+                                     command=self.own_screencaps)
+        if self.screencaps:
+            self.own_button.pack(side='right')
+        ttk.Button(head, text='Add picture…', command=self.add_picture).pack(side='right', padx=(0, 6))
+        self.shelf = tk.Canvas(shelf, width=VIEW_W, height=SHOT_H + 26, highlightthickness=0)
+        bar = ttk.Scrollbar(shelf, orient='horizontal', command=self.shelf.xview)
+        self.shelf.configure(xscrollcommand=bar.set)
+        self.shelf.pack(fill='x')
+        bar.pack(fill='x')
+        self.shots = ttk.Frame(self.shelf)
+        self.shelf.create_window((0, 0), window=self.shots, anchor='nw')
+        self.shots.bind('<Configure>', lambda e: self.shelf.configure(scrollregion=self.shelf.bbox('all')))
         self.view.bind('<ButtonPress-1>', self.press)
         self.view.bind('<B1-Motion>', self.move)
         self.view.bind('<ButtonRelease-1>', lambda e: setattr(self, 'drag', None))
@@ -87,15 +122,35 @@ class ThumbnailReview:
         self.angle_text = tk.StringVar()
         ttk.Label(controls, textvariable=self.angle_text).pack(anchor='w', pady=(6, 0))
         ttk.Scale(controls, from_=-45, to=45, variable=self.angle, command=lambda v: self.change(angle=round(float(v), 1))).pack(fill='x')
+        colors = ttk.Frame(controls)
+        colors.pack(fill='x', pady=(6, 0))
+        self.swatches = {}
+        for key, text in (('fill', 'Fill'), ('outline', 'Outline')):
+            ttk.Label(colors, text=text).pack(side='left')
+            self.swatches[key] = tk.Button(colors, width=3, relief='solid', bd=1, command=lambda k=key: self.pick_color(k))
+            self.swatches[key].pack(side='left', padx=(4, 14))
         self.words_text = tk.StringVar()
         ttk.Label(controls, textvariable=self.words_text).pack(anchor='w', pady=(6, 0))
         self.words = tk.Text(controls, width=28, height=3, font=('Segoe UI', 9), wrap='none')
         self.words.pack(fill='x')
         self.words.bind('<KeyRelease>', lambda e: self.type_text())
+        tint = ttk.LabelFrame(side, text='Colour filter on the picture', padding=6)
+        tint.pack(fill='x', pady=(8, 0))
+        row = ttk.Frame(tint)
+        row.pack(fill='x')
+        self.tint_swatch = tk.Button(row, width=3, relief='solid', bd=1, command=self.pick_tint)
+        self.tint_swatch.pack(side='left')
+        self.strength_text = tk.StringVar()
+        ttk.Label(row, textvariable=self.strength_text).pack(side='left', padx=(8, 0))
+        self.strength = tk.DoubleVar(value=0.0)
+        ttk.Scale(tint, from_=0.0, to=0.6, variable=self.strength,
+                  command=lambda v: self.change(kind='filter', strength=round(float(v), 2))).pack(fill='x')
         actions = ttk.Frame(side)
         actions.pack(fill='x', pady=(10, 0))
         if thumb.get('titles'):
             ttk.Button(actions, text='New random title', command=self.random_title).pack(fill='x', pady=(0, 4))
+        if len(thumb.get('characters') or []) > 1:
+            ttk.Button(actions, text='Next character', command=self.next_character).pack(fill='x', pady=(0, 4))
         ttk.Button(actions, text='Mirror this thumbnail', command=self.mirror).pack(fill='x')
         self.reset_button = ttk.Button(actions, text='Reset this one to the batch layout', command=self.reset)
         self.reset_button.pack(fill='x', pady=(4, 0))
@@ -104,6 +159,12 @@ class ThumbnailReview:
         bottom.pack(fill='x', side='bottom')
         ttk.Button(bottom, text='Back', command=self.back).pack(side='left')
         ttk.Button(bottom, text=finish_label or f'Render {len(jobs)} clips', command=self.render).pack(side='right')
+        for path in dict.fromkeys((thumb.get('backgrounds') or [self.picture_file])
+                                  + [job['background'] for job in jobs if job.get('background')]):
+            self.add_shot(path, Path(path).stem[:16])
+        if self.screencaps:
+            threading.Thread(target=self.grab_screencaps, daemon=True).start()
+            self.win.after(200, self.collect_shots)
         self.select(0)
         self.filling = True
         self.win.after(10, self.draw_tiles)
@@ -112,11 +173,14 @@ class ThumbnailReview:
     def layout_of(self, n):
         return self.jobs[n].get('layout') or self.thumb['layout']
 
+    def background_of(self, n):
+        return self.jobs[n].get('background') or self.thumb['background']
+
     def picture(self, n, width, height):
         job = self.jobs[n]
-        return compose(self.thumb['background'], job['title'], self.label_of(n), width, height,
-                       self.layout_of(n), self.thumb.get('logo') or None, self.thumb.get('title_font') or None,
-                       self.thumb.get('label_font') or None)
+        return compose(self.background_of(n), job['title'], self.label_of(n), width, height,
+                       for_job(self.layout_of(n), job), self.thumb.get('logo') or None, self.thumb.get('title_font') or None,
+                       self.thumb.get('label_font') or None, job.get('character'))
 
     def editable(self):
         """The layout that edits change: the batch's, or the selected thumbnail's own (made on first edit)."""
@@ -145,7 +209,7 @@ class ThumbnailReview:
     def type_text(self):
         """The text box edits the selected element: title and TEASER label per thumbnail, extra text by scope."""
         value, kind = self.words.get('1.0', 'end-1c'), self.kind.get()
-        if self.quiet or kind == 'logo':
+        if self.quiet or kind in ('logo', 'character'):
             return
         if kind == 'text':
             return self.change(kind='text', value=value)
@@ -170,6 +234,127 @@ class ThumbnailReview:
             self.words.tag_add('sel', '1.0', 'end-1c')
             self.words.mark_set('insert', 'end-1c')
 
+    def next_character(self):
+        characters, job = self.thumb['characters'], self.jobs[self.current]
+        at = characters.index(job['character']) if job.get('character') in characters else -1
+        job['character'] = characters[(at + 1) % len(characters)]
+        self.kind.set('character')
+        self.show_controls()
+        self.redraw([self.current])
+
+    def pick_color(self, key):
+        kind = self.kind.get()
+        spec = for_job(self.layout_of(self.current), self.jobs[self.current])[kind]
+        if not spec.get(key):
+            return
+        chosen = colorchooser.askcolor(spec[key], parent=self.win, title=f'{key.title()} colour')[1]
+        if not chosen:
+            return
+        if kind == 'title' and key == 'fill':
+            # Title colours can be dealt per thumbnail; this thumbnail only keeps its own, all thumbnails share one.
+            if self.scope.get() == 'one':
+                self.jobs[self.current]['title_color'] = chosen
+                return self.after_change()
+            for job in self.jobs:
+                job.pop('title_color', None)
+            self.thumb['title_colors'] = [chosen]
+            self.redraw(range(len(self.jobs)))
+        self.change(**{key: chosen})
+
+    def pick_tint(self):
+        chosen = colorchooser.askcolor(self.layout_of(self.current)['filter']['color'], parent=self.win, title='Filter colour')[1]
+        if chosen:
+            self.change(kind='filter', color=chosen, strength=max(0.15, self.layout_of(self.current)['filter']['strength']))
+            self.show_controls()
+
+    # ---------- pictures ----------
+    def grab_screencaps(self):
+        from media import screencap
+        for _, source, seconds, target in self.screencaps:
+            if self.closed:
+                return
+            try:
+                if not Path(target).is_file():
+                    Path(target).parent.mkdir(parents=True, exist_ok=True)
+                    screencap(source, seconds, target)
+                self.grabbed.put(target)
+            except Exception:
+                continue          # an unreadable spot is just left out
+        self.grabbed.put(None)
+
+    def collect_shots(self):
+        if self.closed or not self.win.winfo_exists():
+            return
+        times = {target: t for t, _, _, target in self.screencaps}
+        while not self.grabbed.empty():
+            target = self.grabbed.get_nowait()
+            if target is None:
+                self.own_button.configure(state='normal')
+                return
+            self.add_shot(target, clock(times[target]))
+        self.win.after(200, self.collect_shots)
+
+    def add_shot(self, path, caption):
+        try:
+            picture = Image.open(path)
+            picture.thumbnail((SHOT_W, SHOT_H))
+        except OSError:
+            return
+        self.shot_images[path] = ImageTk.PhotoImage(picture)
+        cell = ttk.Frame(self.shots, padding=2)
+        cell.pack(side='left')
+        tile = tk.Label(cell, image=self.shot_images[path], bd=2, relief='flat', background='#222', cursor='hand2')
+        tile.pack()
+        ttk.Label(cell, text=caption).pack()
+        tile.bind('<Button-1>', lambda e: self.use_background(path))
+        tile.bind('<MouseWheel>', lambda e: self.shelf.xview_scroll(-1 if e.delta > 0 else 1, 'units'))
+        self.shot_tiles[path] = tile
+        self.mark_background()
+
+    def add_picture(self):
+        """Any picture file as a background: added to the strip and used right away (follows the scope)."""
+        path = filedialog.askopenfilename(parent=self.win, title='Thumbnail picture', filetypes=[
+            ('Pictures', '*.png *.jpg *.jpeg *.webp *.bmp'), ('All files', '*.*')])
+        if not path:
+            return
+        if path not in self.shot_tiles:
+            self.add_shot(path, Path(path).stem[:16])
+        if path in self.shot_tiles:
+            self.use_background(path)
+            self.shelf.update_idletasks()
+            self.shelf.xview_moveto(1.0)
+
+    def mark_background(self):
+        chosen = self.background_of(self.current)
+        for path, tile in self.shot_tiles.items():
+            tile.configure(relief='solid' if path == chosen else 'flat', background='#4fb3ff' if path == chosen else '#222')
+
+    def use_background(self, path):
+        if self.scope.get() == 'one':
+            job = self.jobs[self.current]
+            if path == self.thumb['background']:
+                job.pop('background', None)
+            else:
+                job['background'] = path
+            self.redraw([self.current])
+        else:
+            self.thumb['background'] = path
+            self.redraw([n for n, job in enumerate(self.jobs) if not job.get('background')])
+        self.draw_view()
+        self.mark_background()
+
+    def own_screencaps(self):
+        """Give every thumbnail the screencap nearest the middle of its clip."""
+        shots = [(t, target) for t, _, _, target in self.screencaps if target in self.shot_tiles]
+        if not shots:
+            return
+        for job in self.jobs:
+            middle = (job.get('start', 0) + job.get('end', 0)) / 2
+            job['background'] = min(shots, key=lambda shot: abs(shot[0] - middle))[1]
+        self.redraw(range(len(self.jobs)))
+        self.draw_view()
+        self.mark_background()
+
     def mirror(self):
         job = self.jobs[self.current]
         job['layout'] = mirrored(self.layout_of(self.current))
@@ -189,6 +374,7 @@ class ThumbnailReview:
         if self.jobs[n].get('layout'):
             self.scope.set('one')
         self.show_controls()
+        self.mark_background()
 
     def show_controls(self, sync=True):
         spec = self.layout_of(self.current)[self.kind.get()]
@@ -200,13 +386,23 @@ class ThumbnailReview:
             kind, job = self.kind.get(), self.jobs[self.current]
             self.words.configure(state='normal')
             self.words.delete('1.0', 'end')
-            self.words.insert('1.0', {'title': job['title'], 'label': self.label_of(self.current), 'logo': '',
+            self.words.insert('1.0', {'title': job['title'], 'label': self.label_of(self.current), 'logo': '', 'character': '',
                                       'text': self.layout_of(self.current)['text'].get('value', '')}[kind])
             self.words_text.set({'title': 'Title (this thumbnail)', 'label': 'TEASER label (this thumbnail)',
-                                 'logo': 'The logo has no text', 'text': 'Extra text (up to 3 lines)'}[kind])
-            if kind == 'logo':
+                                 'logo': 'The logo has no text', 'character': 'Pictures: Character in the main window',
+                                 'text': 'Extra text (up to 3 lines)'}[kind])
+            if kind in ('logo', 'character'):
                 self.words.configure(state='disabled')
+            self.strength.set(self.layout_of(self.current)['filter']['strength'])
             self.quiet = False
+        shown = for_job(self.layout_of(self.current), self.jobs[self.current])[self.kind.get()]
+        for key, swatch in self.swatches.items():
+            color = shown.get(key)
+            swatch.configure(state='normal' if color else 'disabled', background=color or 'SystemButtonFace',
+                             activebackground=color or 'SystemButtonFace')
+        tint = self.layout_of(self.current)['filter']
+        self.tint_swatch.configure(background=tint['color'], activebackground=tint['color'])
+        self.strength_text.set(f"Strength {tint['strength'] * 100:.0f}%" if tint['strength'] else 'Off: pick a colour or drag')
         self.size_text.set(f"Size  ×{spec['size']:.2f}")
         self.angle_text.set(f"Tilt  {spec['angle']:+.1f}°")
         self.reset_button.configure(state='normal' if self.jobs[self.current].get('layout') else 'disabled')
@@ -252,7 +448,7 @@ class ThumbnailReview:
 
     # ---------- dragging ----------
     def hit(self, event):
-        return next((kind for kind in ('label', 'title', 'text', 'logo')
+        return next((kind for kind in ('label', 'title', 'text', 'logo', 'character')
                      if kind in self.boxes and self.boxes[kind][0] <= event.x <= self.boxes[kind][2]
                      and self.boxes[kind][1] <= event.y <= self.boxes[kind][3]), None)
 
@@ -273,9 +469,11 @@ class ThumbnailReview:
 
     # ---------- finish ----------
     def render(self):
+        self.closed = True
         self.win.destroy()
         self.on_render()
 
     def back(self):
+        self.closed = True
         self.win.destroy()
         self.on_back()

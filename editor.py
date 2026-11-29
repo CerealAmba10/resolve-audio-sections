@@ -226,6 +226,8 @@ class Editor:
         panel = ttk.LabelFrame(top, text='Thumbnail', padding=8)
         panel.grid(row=0, column=2, sticky='nsew', padx=(10, 0))
         self.thumb_background = tk.StringVar(value=self.defaults.get('thumb_background', ''))
+        self.thumb_characters = tk.StringVar(value=self.defaults.get('thumb_characters', ''))
+        self.title_colors = self.defaults.get('thumb_title_colors', '').split()
         self.thumb_titles = tk.StringVar(value=self.defaults.get('thumb_titles', ''))
         self.thumb_seconds = tk.DoubleVar(value=self.defaults.get('thumb_seconds', 1.0))
         self.thumb_full_label = tk.BooleanVar(value=self.defaults.get('thumb_full_label', False))
@@ -235,43 +237,51 @@ class Editor:
         self.thumb_layout = layout_with(self.defaults.get('thumb_layout'))
         self.extra_text = tk.StringVar(value=self.thumb_layout['text'].get('value', ''))
         fonts = [('Fonts', '*.ttf *.otf *.ttc')]
-        for row, (label, var, types) in enumerate([('Background', self.thumb_background, [('Pictures', '*.png *.jpg *.jpeg')]),
-                                                   ('Titles (.txt)', self.thumb_titles, [('Text', '*.txt')]),
-                                                   ('Logo', self.thumb_logo, [('Pictures', '*.png *.jpg *.jpeg *.webp')]),
-                                                   ('Title font', self.title_font, fonts),
-                                                   ('Label font', self.label_font, fonts)]):
+        pictures = [('Pictures', '*.png *.jpg *.jpeg *.webp')]
+        for row, (label, var, types, many) in enumerate([('Background', self.thumb_background, pictures, True),
+                                                         ('Character', self.thumb_characters, [('Cut-out pictures', '*.png *.webp')], True),
+                                                         ('Titles (.txt)', self.thumb_titles, [('Text', '*.txt')], False),
+                                                         ('Logo', self.thumb_logo, pictures, False),
+                                                         ('Title font', self.title_font, fonts, False),
+                                                         ('Label font', self.label_font, fonts, False)]):
             ttk.Label(panel, text=label).grid(row=row, column=0, sticky='w')
             ttk.Entry(panel, textvariable=var, width=22).grid(row=row, column=1, sticky='ew', pady=1)
-            ttk.Button(panel, text='…', width=3, command=lambda v=var, t=types: self.pick_file(v, t)).grid(
+            ttk.Button(panel, text='…', width=3, command=lambda v=var, t=types, m=many: self.pick_file(v, t, m)).grid(
                 row=row, column=2, padx=(4, 0))
-        ttk.Label(panel, text='Extra text\n(up to 3 lines)').grid(row=5, column=0, sticky='nw')
+        self.thumb_hint = ttk.Label(panel, foreground=COLORS['dim'], text='')
+        self.thumb_hint.grid(row=13, column=0, columnspan=3, sticky='w')
+        ttk.Label(panel, text='Title colours').grid(row=7, column=0, sticky='w')
+        self.color_strip = ttk.Frame(panel)
+        self.color_strip.grid(row=7, column=1, columnspan=2, sticky='w', pady=1)
+        self.show_title_colors()
+        ttk.Label(panel, text='Extra text\n(up to 3 lines)').grid(row=6, column=0, sticky='nw')
         lines = tk.Text(panel, width=22, height=3, font=('Segoe UI', 9), wrap='none')
-        lines.grid(row=5, column=1, columnspan=2, sticky='ew', pady=1)
+        lines.grid(row=6, column=1, columnspan=2, sticky='ew', pady=1)
         lines.insert('1.0', self.extra_text.get())
         lines.bind('<KeyRelease>', lambda e: self.extra_text.set(lines.get('1.0', 'end-1c')))
         self.extra_text_box = lines
-        ttk.Label(panel, text='Show at start of all clips (s)').grid(row=6, column=0, columnspan=2, sticky='w')
-        ttk.Spinbox(panel, textvariable=self.thumb_seconds, from_=0, to=60, increment=0.5, width=6).grid(row=6, column=2)
+        ttk.Label(panel, text='Show at start of all clips (s)').grid(row=8, column=0, columnspan=2, sticky='w')
+        ttk.Spinbox(panel, textvariable=self.thumb_seconds, from_=0, to=60, increment=0.5, width=6).grid(row=8, column=2)
         self.thumb_save_png = tk.BooleanVar(value=self.defaults.get('thumb_save_png', False))
         toggles = ttk.Frame(panel)
-        toggles.grid(row=7, column=0, columnspan=3, sticky='w')
+        toggles.grid(row=9, column=0, columnspan=3, sticky='w')
         ttk.Checkbutton(toggles, text='TEASER on full clips', variable=self.thumb_full_label).pack(side='left')
         ttk.Checkbutton(toggles, text='Save as .png', variable=self.thumb_save_png).pack(side='left', padx=(10, 0))
         self.clip_thumb = tk.DoubleVar(value=1.0)
         self.clip_thumb_label = ttk.Label(panel, text='Selected clip (s)', foreground=COLORS['dim'])
         self.teaser_next = tk.IntVar(value=self.defaults.get('teaser_next', 1))
         self.teaser_next.trace_add('write', lambda *a: self.refresh_table())
-        ttk.Label(panel, text='Next TEASER #').grid(row=8, column=0, sticky='w')
+        ttk.Label(panel, text='Next TEASER #').grid(row=10, column=0, sticky='w')
         counter = ttk.Frame(panel)
-        counter.grid(row=8, column=1, columnspan=2, sticky='w', pady=1)
+        counter.grid(row=10, column=1, columnspan=2, sticky='w', pady=1)
         ttk.Spinbox(counter, textvariable=self.teaser_next, from_=1, to=99999, increment=1, width=6).pack(side='left')
         ttk.Button(counter, text='Reset to 1', command=lambda: self.teaser_next.set(1)).pack(side='left', padx=(6, 0))
-        self.clip_thumb_label.grid(row=9, column=0, columnspan=2, sticky='w')
+        self.clip_thumb_label.grid(row=11, column=0, columnspan=2, sticky='w')
         self.clip_thumb_box = ttk.Spinbox(panel, textvariable=self.clip_thumb, from_=0, to=60, increment=0.5, width=6,
                                           state='disabled')
-        self.clip_thumb_box.grid(row=9, column=2)
+        self.clip_thumb_box.grid(row=11, column=2)
         actions = ttk.Frame(panel)
-        actions.grid(row=10, column=0, columnspan=3, sticky='ew', pady=(4, 0))
+        actions.grid(row=12, column=0, columnspan=3, sticky='ew', pady=(4, 0))
         self.clip_thumb_reset = ttk.Button(actions, text='Use all-clips value', state='disabled', command=self.reset_clip_thumb)
         self.clip_thumb_reset.pack(side='left')
         ttk.Button(actions, text='Edit thumbnails', command=lambda: self.render('thumbnails')).pack(side='right')
@@ -279,12 +289,51 @@ class Editor:
         self.clip_thumb.trace_add('write', lambda *a: self.set_clip_thumb())
         for var in (self.thumb_background, self.thumb_titles, self.thumb_seconds):
             var.trace_add('write', lambda *a: self.refresh_table())
+        for var in (self.thumb_background, self.thumb_characters):
+            var.trace_add('write', lambda *a: self.show_thumb_hint())
+        self.show_thumb_hint()
 
-    def pick_file(self, var, types):
-        chosen = filedialog.askopenfilename(parent=self.win, filetypes=types + [('All files', '*.*')],
-                                            initialdir=str(Path(var.get()).parent) if var.get() else None)
+    def pick_file(self, var, types, many=False):
+        """One file, or (Background, Character) several, kept as one line split by |."""
+        first = var.get().split('|')[0]
+        options = dict(parent=self.win, filetypes=types + [('All files', '*.*')],
+                       initialdir=str(Path(first).parent) if first else None)
+        chosen = filedialog.askopenfilenames(**options) if many else filedialog.askopenfilename(**options)
         if chosen:
-            var.set(chosen)
+            var.set('|'.join(chosen) if many else chosen)
+
+    @staticmethod
+    def files(var):
+        return [part.strip() for part in var.get().split('|') if part.strip()]
+
+    def show_thumb_hint(self):
+        backgrounds, characters = len(self.files(self.thumb_background)), len(self.files(self.thumb_characters))
+        notes = ([f'{backgrounds} backgrounds'] if backgrounds > 1 else []) + \
+            ([f'{characters} character pictures' if characters > 1 else '1 character picture'] if characters else [])
+        self.thumb_hint.configure(text=' and '.join(notes) + ', dealt at random to the thumbnails.' if notes else '')
+
+    def show_title_colors(self):
+        """Swatches of the title colours (click one to remove it); several are dealt at random to the thumbnails."""
+        for widget in self.color_strip.winfo_children():
+            widget.destroy()
+        for color in self.title_colors:
+            tk.Button(self.color_strip, width=2, relief='solid', bd=1, background=color, activebackground=color,
+                      command=lambda c=color: self.remove_title_color(c)).pack(side='left', padx=(0, 3))
+        ttk.Button(self.color_strip, text='+', width=3, command=self.add_title_color).pack(side='left')
+        if not self.title_colors:
+            ttk.Label(self.color_strip, text='pink (default)', foreground=COLORS['dim']).pack(side='left', padx=(4, 0))
+
+    def add_title_color(self):
+        from tkinter import colorchooser
+        chosen = colorchooser.askcolor(self.title_colors[-1] if self.title_colors else '#fe4ec8', parent=self.win,
+                                       title='Add a title colour')[1]
+        if chosen and chosen not in self.title_colors:
+            self.title_colors.append(chosen)
+            self.show_title_colors()
+
+    def remove_title_color(self, color):
+        self.title_colors.remove(color)
+        self.show_title_colors()
 
     def thumb_default(self):
         try:
@@ -324,34 +373,61 @@ class Editor:
 
     def thumb_settings(self):
         """What the helper needs to draw thumbnails, or None when no background is chosen."""
-        background = self.thumb_background.get().strip()
-        if not background:
+        backgrounds = self.files(self.thumb_background)
+        if not backgrounds:
             return None
-        return dict(background=background, titles=self.thumb_titles.get().strip(), seconds=self.thumb_default(),
+        layout = layout_with(self.thumb_layout, text=dict(value=self.extra_text.get()))
+        if len(self.title_colors) == 1:
+            layout['title']['fill'] = self.title_colors[0]
+        return dict(background=backgrounds[0], backgrounds=backgrounds, characters=self.files(self.thumb_characters),
+                    title_colors=list(self.title_colors), titles=self.thumb_titles.get().strip(), seconds=self.thumb_default(),
                     full_label=bool(self.thumb_full_label.get()), save_png=bool(self.thumb_save_png.get()),
                     title_font=self.title_font.get().strip(),
-                    label_font=self.label_font.get().strip(), logo=self.thumb_logo.get().strip(),
-                    layout=layout_with(self.thumb_layout, text=dict(value=self.extra_text.get())))
+                    label_font=self.label_font.get().strip(), logo=self.thumb_logo.get().strip(), layout=layout)
 
     def preview_thumbnail(self):
         thumb = self.thumb_settings()
         if not thumb or not Path(thumb['background']).is_file():
             return messagebox.showerror('Thumbnail', 'Choose a background picture first.', parent=self.win)
         try:
-            from thumbnail import deal_titles, find_font, load_titles, render
+            import random
+            from thumbnail import deal_titles, find_font, for_job, load_titles, render
             titles = load_titles(thumb['titles']) if thumb['titles'] else []
             title = (deal_titles(titles, 1) or ['Your title from the text file'])[0]
+            pick = lambda choices: random.choice(choices) if choices else None
             width, height = int(self.request['timeline'].get('width') or 1920), int(self.request['timeline'].get('height') or 1080)
             target = self.home / 'thumbnail preview.png'
             target.parent.mkdir(parents=True, exist_ok=True)
-            render(thumb['background'], title, f'TEASER: {self.next_teaser()}', width, height, thumb['title_font'] or None,
-                   label_font=thumb['label_font'] or None, layout=thumb['layout'], logo=thumb['logo'] or None).save(target)
+            layout = for_job(thumb['layout'], dict(title_color=pick(thumb['title_colors'])))
+            render(pick(thumb['backgrounds']), title, f'TEASER: {self.next_teaser()}', width, height, thumb['title_font'] or None,
+                   label_font=thumb['label_font'] or None, layout=layout, logo=thumb['logo'] or None,
+                   character=pick(thumb['characters'])).save(target)
             missing = [name for kind, name in (('title', 'Komika Axis'),) if not find_font(kind)[1]]
             if missing:
                 self.status.set(f"{' and '.join(missing)} not installed on this computer, so a stand-in font is used.")
             os.startfile(target)
         except Exception as error:
             messagebox.showerror('Thumbnail', str(error), parent=self.win)
+
+    def screencaps(self):
+        """Alternate thumbnail backgrounds: a frame every few minutes of the timeline (up to 48), each from the top
+        enabled video item there. Returns (timeline seconds, source file, source seconds, cached JPEG) per frame."""
+        fps, start = float(self.fps), self.timeline['start']
+        tracks = [t for t in reversed(self.request['timeline'].get('video', [])) if t.get('enabled', True)]
+        step = max(30.0, self.duration / 48)
+        points, t = [], step / 2
+        while t < self.duration:
+            frame = start + t * fps
+            item = next((i for track in tracks for i in track['items'] if i.get('enabled', True) and i.get('path')
+                         and i['start'] <= frame < i['end']), None)
+            if item:
+                still = Path(item['path']).suffix.lower() in STILL_TYPES
+                source = 0.0 if still else (item.get('source_start_frame') or 0) / float(item.get('media_fps') or fps) \
+                    + (frame - item['start']) / fps
+                points.append((t, item['path'], round(source, 3)))
+            t += step
+        folder = self.home / 'screencaps' / hashlib.sha1(repr(points).encode()).hexdigest()[:16]
+        return [(t, path, source, str(folder / f'{n:03d}.jpg')) for n, (t, path, source) in enumerate(points)]
 
     def main_source(self):
         items = [i for t in self.tracks if t['role'].get() == 'Primary' for i in t['items'] if i.get('path')]
@@ -664,9 +740,10 @@ class Editor:
         if not folder.is_absolute():
             return messagebox.showerror('Folder', 'Choose an output folder.', parent=self.win)
         thumb = self.thumb_settings()
-        for label, path in (('background picture', thumb and thumb['background']), ('titles file', thumb and thumb['titles']),
-                            ('logo', thumb and thumb['logo']),
-                            ('title font', thumb and thumb['title_font']), ('label font', thumb and thumb['label_font'])):
+        pictures = [('background picture', p) for p in thumb['backgrounds']] + \
+            [('character picture', p) for p in thumb['characters']] if thumb else []
+        for label, path in pictures + [('titles file', thumb and thumb['titles']), ('logo', thumb and thumb['logo']),
+                                       ('title font', thumb and thumb['title_font']), ('label font', thumb and thumb['label_font'])]:
             if path and not Path(path).is_file():
                 return messagebox.showerror('Thumbnail', f'The {label} was not found:\n{path}', parent=self.win)
         teaser_frames = round(self.setting('teaser') * float(self.fps))
@@ -718,6 +795,14 @@ class Editor:
             from thumbnail import deal_titles, load_titles
             missing = sum(1 for s in sections if 'thumb_title' not in s)
             dealt = iter(deal_titles(load_titles(thumb['titles']), missing) if thumb['titles'] and missing else [])
+            # Several backgrounds, character pictures or title colours: each clip gets one at random (all are used
+            # before any repeats) and keeps it, like its title.
+            for key, choices, least in (('thumb_background', thumb['backgrounds'], 2), ('thumb_character', thumb['characters'], 1),
+                                        ('thumb_title_color', thumb['title_colors'], 2)):
+                bare = [s for s in sections if not s.get(key)]
+                if len(choices) >= least and bare:
+                    for section, choice in zip(bare, deal_titles(choices, len(bare))):
+                        section[key] = choice
             for n, (job, section) in enumerate(zip(jobs, sections)):
                 if 'thumb_title' not in section:
                     section['thumb_title'] = next(dealt, '')
@@ -726,25 +811,37 @@ class Editor:
                     job['layout'] = section['thumb_layout']
                 if section.get('thumb_label'):
                     job['label'] = section['thumb_label']
+                for key, field in (('thumb_background', 'background'), ('thumb_character', 'character'),
+                                   ('thumb_title_color', 'title_color')):
+                    if section.get(key):
+                        job[field] = section[key]
 
             def keep_edits():
                 for job, section in zip(jobs, sections):
                     section['thumb_title'] = job['title']
                     section['thumb_layout'] = job.get('layout')
                     section['thumb_label'] = job.get('label')
+                    section['thumb_background'] = job.get('background')
+                    section['thumb_character'] = job.get('character')
+                    section['thumb_title_color'] = job.get('title_color')
                 self.back_from_review(thumb)
 
             self.win.withdraw()
+            screencaps = self.screencaps()
             if action == 'thumbnails':
-                return ThumbnailReview(self.win, jobs, thumb, keep_edits, keep_edits, finish_label='Done')
+                return ThumbnailReview(self.win, jobs, thumb, keep_edits, keep_edits, finish_label='Done', screencaps=screencaps)
             return ThumbnailReview(self.win, jobs, thumb, lambda: self.send_render(stem, folder, teaser_frames, jobs, thumb),
-                                   keep_edits)
+                                   keep_edits, screencaps=screencaps)
         self.send_render(stem, folder, teaser_frames, jobs, thumb)
 
     def back_from_review(self, thumb):
         """Keep the batch layout edited in the review (and its extra text) when going back to the window."""
         self.thumb_layout = thumb['layout']
         self.quiet = True
+        if thumb['background'] not in thumb['backgrounds']:          # one picture was chosen for all in the editor
+            self.thumb_background.set(thumb['background'])
+        self.title_colors = list(thumb['title_colors'])
+        self.show_title_colors()
         self.extra_text.set(thumb['layout']['text'].get('value', ''))
         self.extra_text_box.delete('1.0', 'end')
         self.extra_text_box.insert('1.0', self.extra_text.get())

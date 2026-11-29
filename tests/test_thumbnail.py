@@ -45,6 +45,26 @@ class ThumbnailTest(unittest.TestCase):
         self.assertTrue(pink and max(pink) > 640 * 0.85 and sum(pink) / len(pink) > 640 * 0.5)
         self.assertTrue(cyan and max(cyan) < 640 * 0.4)
 
+    def test_colours_filter_and_character(self):
+        person = self.folder / 'person.png'
+        cutout = Image.new('RGBA', (200, 400), (0, 0, 0, 0))
+        cutout.paste((250, 200, 0, 255), (0, 0, 100, 400))          # left half yellow, right half transparent
+        cutout.save(person)
+        layout = thumbnail.for_job(thumbnail.layout_with(None, filter=dict(color='#ff0000', strength=0.5)),
+                                   dict(title_color='#00ff40'))
+        frame, boxes = thumbnail.compose(self.background, 'Good girl', 'TEASER: 3', 640, 360, layout, character=person)
+        green = [x for y in range(0, 180, 3) for x in range(0, 640, 3)
+                 if (lambda p: p[1] > 200 and p[0] < 90 and p[2] < 120)(frame.getpixel((x, y)))]
+        self.assertTrue(green and max(green) < 640 * 0.55)
+        self.assertTrue(all(abs(a - b) <= 2 for a, b in zip(frame.getpixel((5, 355)), (138, 15, 45))))   # halfway to red
+        left, top, right, bottom = boxes['character']
+        self.assertGreater(bottom, 360)                                           # bleeds off the bottom edge
+        self.assertEqual(frame.getpixel((left + 5, 300))[:2], (250, 200))
+        flipped, boxes = thumbnail.compose(self.background, '', '', 640, 360, thumbnail.mirrored(None), character=person)
+        left, top, right, bottom = boxes['character']
+        self.assertLess(right, 640 * 0.5)
+        self.assertEqual(flipped.getpixel((right - 5, 300)), (250, 200, 0))       # the picture is mirrored too
+
     def test_logo_and_extra_text_are_placed_and_can_be_hidden(self):
         logo = self.folder / 'logo.png'
         Image.new('RGBA', (200, 100), (255, 200, 0, 255)).save(logo)

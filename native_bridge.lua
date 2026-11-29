@@ -376,16 +376,26 @@ local function run()
     pcall(function() resolve:GetProjectManager():SaveProject() end)
     assert(p:StartRendering(jobs), 'Resolve could not start rendering.')
     announce(id, 'rendering', 0, 'Rendering ' .. #jobs .. ' clips in Resolve')
-    while p:IsRenderingInProgress() do
+    -- Wait for every job to end: between jobs Resolve can briefly report that nothing is rendering, which
+    -- used to end this loop mid-batch. Only a long stop (rendering stopped in Resolve) ends it early.
+    local idle = 0
+    while true do
         f:SetPrefs('Global.AudioSectionsHeartbeatV1', os.time())
-        local progress, finished = 0, {}
+        local progress, finished, open = 0, {}, 0
         for n, job_id in ipairs(jobs) do
-            local status = p:GetRenderJobStatus(job_id)
+            local status = p:GetRenderJobStatus(job_id) or {}
             progress = progress + (tonumber(status.CompletionPercentage) or 0)
-            if status.JobStatus == 'Complete' then finished[#finished + 1] = state.jobs[n].name end
+            if status.JobStatus == 'Complete' then
+                finished[#finished + 1] = state.jobs[n].name
+            elseif status.JobStatus ~= 'Failed' and status.JobStatus ~= 'Cancelled' then
+                open = open + 1
+            end
         end
         -- The helper cuts each teaser as soon as its clip appears in 'finished'.
         announce(id, 'rendering', progress / #jobs, 'Rendering ' .. #jobs .. ' clips in Resolve', {finished = finished})
+        if open == 0 then break end
+        idle = p:IsRenderingInProgress() and 0 or idle + 1
+        if idle >= 30 then break end
         local latest = load_state(id)
         if latest and latest.cancel then p:StopRendering(); error('Render stopped.', 0) end
         bmd.wait(1)

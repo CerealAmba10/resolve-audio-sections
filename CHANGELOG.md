@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.18
+
+- Fix long batches stopping their teasers and thumbnails partway: Resolve can briefly report that nothing is
+  rendering between two jobs, which ended the script's wait and made the helper give up while Resolve kept
+  rendering. It now waits until every job has finished, failed or been stopped.
+- A clip whose teaser or thumbnail fails no longer stops the rest; it is listed when the batch finishes.
+- The whole-timeline clip's finishing encode is no longer cut off after an hour (it gets four times its length).
+- Thumbnails: several Background pictures and Character cut-outs (transparent PNGs) can be chosen, and one or
+  more Title colours; each clip gets one of each at random and keeps it.
+- Thumbnail editor: Fill and Outline colours for the title, TEASER label and extra text; a light colour filter
+  over the picture; a Character element (drag, size, tilt, mirrored with the thumbnail) with Next character;
+  and a picture strip under the preview with your backgrounds, Add picture… and screencaps taken every few
+  minutes of the timeline (Each thumbnail: a screencap from its clip).
+
 ## 1.17
 
 - The whole-timeline clip no longer shows a TEASER label on its thumbnails and does not take a TEASER

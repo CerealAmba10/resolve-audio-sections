@@ -178,10 +178,23 @@ def encode(source, target, fps, frames=None, fade=0.0, thumb=None, thumb_seconds
             '-c:a', 'aac', '-b:a', '320k', '-ar', '48000']
     if thumb:
         args += ['-map', '1:v', '-c:v:1', 'mjpeg', '-q:v:1', '2', '-disposition:v:1', 'attached_pic']
-    result = run(args + ['-movflags', '+faststart', str(target)], timeout=3600)
+    # A whole-timeline clip can be hours long; allow well beyond real time before calling FFmpeg stuck.
+    result = run(args + ['-movflags', '+faststart', str(target)], timeout=max(3600, seconds * 4))
     if result.returncode:
         Path(target).unlink(missing_ok=True)
         raise ValueError(f'Could not make {Path(target).name}:\n{result.stderr[-800:]}')
+
+
+def screencap(source, seconds, target):
+    """One full-size frame of `source` at `seconds`, saved as a JPEG (written whole or not at all)."""
+    partial = Path(target).with_name(Path(target).stem + '.part.jpg')
+    result = run([tool('ffmpeg'), '-hide_banner', '-nostdin', '-v', 'error', '-y',
+                  *(['-ss', f'{seconds:.3f}'] if seconds > 0 else []), '-i', str(source), '-frames:v', '1', '-q:v', '2',
+                  str(partial)], timeout=120)
+    if result.returncode or not partial.is_file():
+        partial.unlink(missing_ok=True)
+        raise ValueError(f'Could not grab a frame of {Path(source).name}:\n{result.stderr[-500:]}')
+    partial.replace(target)
 
 
 def make_teaser(full, teaser, frames, fps, fade, thumb=None, thumb_seconds=0.0):
