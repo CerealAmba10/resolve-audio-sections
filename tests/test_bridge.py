@@ -42,7 +42,16 @@ project = {GetName=function() return 'P' end,
     AddRenderJob=function() table.insert(jobs, 'job' .. #jobs + 1); return jobs[#jobs] end,
     DeleteRenderJob=function() return true end,
     StartRendering=function(self, ids) started = ids; rendering = true; return true end,
+    StopRendering=function() stopped = (stopped or 0) + 1; return true end,
     GetRenderJobStatus=function(self, id)
+        local n = tonumber(id:sub(4))
+        if stuck_jobs then
+            -- the second job hangs at 40% (the first finished) until it is queued again
+            if n == 1 then return {JobStatus='Complete', CompletionPercentage=100} end
+            if n == 2 then return {JobStatus='Rendering', CompletionPercentage=40} end
+            if n == 3 then return {JobStatus='Ready', CompletionPercentage=0} end
+            return {JobStatus='Complete', CompletionPercentage=100}
+        end
         if not slow_jobs then return {JobStatus='Complete', CompletionPercentage=100} end
         status_calls = status_calls + 1
         return {JobStatus=status_calls > tonumber(id:sub(4)) * 6 and 'Complete' or 'Rendering', CompletionPercentage=50}
@@ -137,6 +146,18 @@ class BridgeTest(unittest.TestCase):
         g, result = self.run_bridge(respond)
         self.assertEqual(result['status'], 'complete', result)
         self.assertGreater(g.status_calls, 3 * 6)
+
+    def test_stalled_render_is_restarted_from_the_first_unfinished_clip(self):
+        def respond(home, request, g):
+            if not g.stuck_jobs:
+                g.stuck_jobs = True
+                write_state(home, request['id'], 'ready', preset='p', output='C:/out',
+                            jobs=[dict(name=f'v {n}', mark_in=86400 + n, mark_out=86401 + n) for n in range(3)])
+        g, result = self.run_bridge(respond)
+        self.assertEqual(result['status'], 'complete', result)
+        self.assertEqual(g.stopped, 1)
+        self.assertEqual(list(g.jobs.values()), ['job1', 'job2', 'job3', 'job4', 'job5'])    # v 1 and v 2 queued again
+        self.assertEqual([s['CustomName'] for s in g.settings_log.values()][3:], ['v 1', 'v 2'])
 
     def test_cancel_in_editor_queues_nothing(self):
         g, _ = self.run_bridge(lambda home, request, g: write_state(home, request['id'], 'cancelled'))

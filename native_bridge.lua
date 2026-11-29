@@ -354,18 +354,21 @@ local function run()
     assert(format and format.format == 'mp4' and tostring(format.codec):gsub('[^%w]', ''):upper() == 'H264',
         'The render preset must use MP4 / H.264.')
     local settings = timeline:GetSettings() or {}
+    local function queue_job(job)
+        assert(p:LoadRenderPreset(state.preset), 'Cannot load render preset.')
+        assert(p:SetCurrentRenderMode(1), 'Cannot select single-clip rendering.')
+        -- Native H.264 rejects named VideoQuality values; High comes from the saved preset.
+        assert(p:SetRenderSettings({SelectAllFrames = false, MarkIn = job.mark_in, MarkOut = job.mark_out,
+            TargetDir = state.output, CustomName = job.name, UseUniqueFilenames = false,
+            ExportVideo = true, ExportAudio = true, NetworkOptimization = false,
+            FormatWidth = tonumber(settings.timelineResolutionWidth),
+            FormatHeight = tonumber(settings.timelineResolutionHeight)}), 'Cannot apply render settings for ' .. job.name)
+        return assert(p:AddRenderJob(), 'Cannot queue ' .. job.name)
+    end
     local jobs = {}
     local ok, problem = pcall(function()
         for _, job in ipairs(state.jobs) do
-            assert(p:LoadRenderPreset(state.preset), 'Cannot load render preset.')
-            assert(p:SetCurrentRenderMode(1), 'Cannot select single-clip rendering.')
-            -- Native H.264 rejects named VideoQuality values; High comes from the saved preset.
-            assert(p:SetRenderSettings({SelectAllFrames = false, MarkIn = job.mark_in, MarkOut = job.mark_out,
-                TargetDir = state.output, CustomName = job.name, UseUniqueFilenames = false,
-                ExportVideo = true, ExportAudio = true, NetworkOptimization = false,
-                FormatWidth = tonumber(settings.timelineResolutionWidth),
-                FormatHeight = tonumber(settings.timelineResolutionHeight)}), 'Cannot apply render settings for ' .. job.name)
-            jobs[#jobs + 1] = assert(p:AddRenderJob(), 'Cannot queue ' .. job.name)
+            jobs[#jobs + 1] = queue_job(job)
             announce(id, 'rendering', 0, 'Queued ' .. #jobs .. ' of ' .. #state.jobs .. ' clips in Resolve')
         end
     end)
@@ -376,26 +379,55 @@ local function run()
     pcall(function() resolve:GetProjectManager():SaveProject() end)
     assert(p:StartRendering(jobs), 'Resolve could not start rendering.')
     announce(id, 'rendering', 0, 'Rendering ' .. #jobs .. ' clips in Resolve')
-    -- Wait for every job to end: between jobs Resolve can briefly report that nothing is rendering, which
-    -- used to end this loop mid-batch. Only a long stop (rendering stopped in Resolve) ends it early.
-    local idle = 0
+    -- Wait until every job has ended. IsRenderingInProgress is not trusted to say the batch is over (it reads
+    -- false mid-batch on long renders). Fallback: when no job progresses for STALL seconds, or jobs failed, stop
+    -- Resolve and queue the clips that did not finish again (finished clips are kept), up to RETRIES times.
+    local STALL, RETRIES = 900, 3
+    local quiet, last, restarts, message = 0, -1, 0, 'Rendering ' .. #jobs .. ' clips in Resolve'
     while true do
         f:SetPrefs('Global.AudioSectionsHeartbeatV1', os.time())
-        local progress, finished, open = 0, {}, 0
+        local progress, finished, open, failed, counts = 0, {}, 0, 0, {}
         for n, job_id in ipairs(jobs) do
             local status = p:GetRenderJobStatus(job_id) or {}
+            local job_state = tostring(status.JobStatus or 'unknown')
+            counts[job_state] = (counts[job_state] or 0) + 1
             progress = progress + (tonumber(status.CompletionPercentage) or 0)
-            if status.JobStatus == 'Complete' then
+            if job_state == 'Complete' then
                 finished[#finished + 1] = state.jobs[n].name
-            elseif status.JobStatus ~= 'Failed' and status.JobStatus ~= 'Cancelled' then
+            elseif job_state == 'Failed' or job_state == 'Cancelled' then
+                failed = failed + 1
+            else
                 open = open + 1
             end
         end
-        -- The helper cuts each teaser as soon as its clip appears in 'finished'.
-        announce(id, 'rendering', progress / #jobs, 'Rendering ' .. #jobs .. ' clips in Resolve', {finished = finished})
-        if open == 0 then break end
-        idle = p:IsRenderingInProgress() and 0 or idle + 1
-        if idle >= 30 then break end
+        local busy = p:IsRenderingInProgress()
+        local states = {}
+        for job_state, count in pairs(counts) do states[#states + 1] = job_state .. ' ' .. count end
+        table.sort(states)
+        -- The helper cuts each teaser as soon as its clip appears in 'finished'; 'states' goes to its log.
+        announce(id, 'rendering', progress / #jobs, message, {finished = finished, restarts = restarts,
+            states = table.concat(states, ', ') .. (busy and '' or ', Resolve not rendering')})
+        if progress ~= last then quiet, last = 0, progress else quiet = quiet + 1 end
+        local stalled = open > 0 and quiet >= STALL
+        if open == 0 and failed == 0 then break end
+        if stalled or open == 0 then
+            if restarts >= RETRIES then break end
+            restarts = restarts + 1
+            pcall(function() p:StopRendering() end)
+            local again = {}
+            for n, job_id in ipairs(jobs) do
+                local status = p:GetRenderJobStatus(job_id) or {}
+                if status.JobStatus ~= 'Complete' then
+                    p:DeleteRenderJob(job_id)
+                    jobs[n] = queue_job(state.jobs[n])
+                    again[#again + 1] = jobs[n]
+                end
+            end
+            assert(p:StartRendering(again), 'Resolve could not restart rendering.')
+            message = 'Rendering ' .. #jobs .. ' clips in Resolve (restarted ' .. #again .. ' unfinished after '
+                .. (stalled and 'a stall' or 'a failure') .. ', try ' .. restarts .. ' of ' .. RETRIES .. ')'
+            quiet, last = 0, -1
+        end
         local latest = load_state(id)
         if latest and latest.cancel then p:StopRendering(); error('Render stopped.', 0) end
         bmd.wait(1)

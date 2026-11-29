@@ -147,6 +147,20 @@ def frame_count(path):
     return None
 
 
+def clip_complete(path, frames):
+    """Whether a clip Resolve is writing is finished: its header lists (nearly) all `frames` frames. An unfinished
+    MP4 has no header yet, so this stays False until Resolve closes the file."""
+    if not Path(path).is_file():
+        return False
+    result = run([tool('ffprobe'), '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=nb_frames',
+                  '-of', 'default=nw=1:nk=1', str(path)], timeout=60)
+    try:
+        found = int(result.stdout.strip().splitlines()[0])
+    except (ValueError, IndexError):
+        return False
+    return found >= frames - max(3, round(frames * 0.005))
+
+
 def video_size(path):
     result = run([tool('ffprobe'), '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height',
                   '-of', 'csv=p=0', str(path)], timeout=60)

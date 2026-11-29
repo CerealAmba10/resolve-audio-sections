@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.20
+
+- Teasers and thumbnails no longer stop partway through a long batch when the script in Resolve stops
+  reporting: the helper now finishes each clip as soon as its file is complete, whatever Resolve's script
+  says, and keeps going until every clip is done. The script in Resolve also no longer trusts Resolve's
+  "rendering in progress" flag to decide the batch is over.
+- When Resolve reports a problem, the clips that did render still get their teasers; the window then lists
+  what was missing. log.txt records the state of Resolve's render jobs as they change.
+- Fallback when Resolve stalls: if no clip makes progress for 15 minutes, or clips fail, the script stops
+  Resolve's render and queues the unfinished clips again (finished clips are kept), up to 3 times. Each
+  restart is noted in log.txt and shown in the progress window.
+
 ## 1.19
 
 - Extra text takes up to 10 lines (a long block shrinks to fit the frame), and a second Extra text element

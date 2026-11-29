@@ -20,7 +20,7 @@ from tkinter import messagebox, ttk
 import detection as d
 from editor import Editor
 import updater
-from media import finish_full, frame_count, make_teaser, resource_path, video_size
+from media import clip_complete, finish_full, frame_count, make_teaser, resource_path, video_size
 from thumbnail import deal_titles, for_job, load_titles, render as render_thumbnail
 
 PRESET = 'Audio Sections High'
@@ -386,23 +386,28 @@ class Worker:
         write_state(self.home, self.request['id'], 'ready', seq=self.seq, action='render', preset=PRESET,
                     output=Path(batch['output']).as_posix(), jobs=jobs, **target)
         self.last_update = time.time()
-        self.teaser_queue, self.teasers_sent, self.teasers_made = queue.Queue(), set(), 0
-        threading.Thread(target=self.make_teasers, args=(batch, self.teaser_queue), daemon=True).start()
+        self.finished_names, self.render_over, self.render_problem, self.teasers_made = set(), False, '', 0
+        self.resolve_states, self.resolve_restarts = '', 0
+        threading.Thread(target=self.make_teasers, args=(batch,), daemon=True).start()
         log(self.home, f"render requested: {', '.join(j['name'] for j in jobs)} from "
             f"{batch.get('timeline') or self.request['timeline']['name']} -> {batch['output']}")
         self.show('Rendering your clips', f'Queuing {len(jobs)} clips in Resolve…')
 
-    def make_teasers(self, batch, jobs):
-        """Teaser worker: cuts each clip's teaser as soon as Resolve reports that clip finished.
-        Gets job names while Resolve renders, then None once rendering is complete."""
+    def make_teasers(self, batch):
+        """Teaser worker: finishes the clips in render order, each as soon as it is ready: Resolve reported it
+        finished, or its file is complete. Resolve's messages are not needed (they once stopped arriving mid-batch),
+        so clips keep getting teasers while Resolve renders even if the script in Resolve has given up."""
         warnings = []
         try:
-            while True:
-                name = jobs.get()
-                if name is None:
-                    return self.events.put(('finished', warnings))
-                job = next(j for j in batch['jobs'] if j['name'] == name)
-                self.events.put(('teaser', name))
+            for job in batch['jobs']:
+                full = Path(batch['output']) / (job['name'] + '.mp4')
+                if not self.wait_for_clip(job, full):
+                    if self.cancel.is_set():
+                        break
+                    warnings.append(f"{job['name']}: not rendered")
+                    log(self.home, f"skipped {job['name']}: Resolve did not finish it")
+                    continue
+                self.events.put(('teaser', job['name']))
                 try:
                     warning = finish_clip(batch, job)
                 except Exception as error:      # one bad clip must not stop the teasers of the rest
@@ -411,13 +416,32 @@ class Worker:
                 warnings += [warning] if warning else []
                 self.events.put(('teaser_done', job['teaser']))
         except Exception as error:
-            self.events.put(('error', str(error)))
+            self.events.put(('error', f'{error}\n{traceback.format_exc()}'))
+            return
+        self.events.put(('finished', warnings))
 
-    def queue_teasers(self, names):
-        for name in names:
-            if name not in self.teasers_sent:
-                self.teasers_sent.add(name)
-                self.teaser_queue.put(name)
+    def wait_for_clip(self, job, full, poll=2.0, patience=180.0):
+        """Wait until a clip is ready. Once rendering is over, give up on it after `patience` seconds in which its
+        file did not grow (Resolve may still be rendering it, or never will)."""
+        stale, size = 0.0, None
+        while not self.cancel.is_set():
+            if job['name'] in self.finished_names:
+                return True
+            now = full.stat().st_size if full.is_file() else None
+            if now and now == size and clip_complete(full, job['frames']):
+                return True
+            stale = stale + poll if now == size else 0.0
+            size = now
+            if self.render_over and stale >= patience:
+                return False
+            time.sleep(poll)
+        return False
+
+    def end_render(self, problem=''):
+        """Resolve is done (or gone): finish the clips that rendered, then report."""
+        self.render_over, self.render_problem, self.stage = True, problem, 'teasers'
+        count = len(self.batch['jobs'])
+        self.show('Making teasers', f'{self.teasers_made} of {count} teasers made…', self.teasers_made / count * 100)
 
     def beat(self):
         # Resolve's script treats a heartbeat older than 15 s as a dead helper. Writing it from its own thread
@@ -470,9 +494,11 @@ class Worker:
                 count = len(self.batch['jobs'])
                 log(self.home, f"done: {count} clips, teasers {', '.join(j['teaser'] for j in self.batch['jobs'])}"
                     + (f" (warnings: {' '.join(value)})" if value else ''))
-                note = '\n\nCheck: ' + ' '.join(value) if value else ''
-                self.done('All done' if not self.cancel.is_set() else 'Stopped',
-                          f'{count} clips and {count} teasers saved.{note}', self.batch['output'])
+                note = ('\n\nCheck: ' + ' '.join(value) if value else '') + \
+                    (f'\n\nResolve: {self.render_problem}' if self.render_problem else '')
+                title = 'Stopped' if self.cancel.is_set() else 'Finished with problems' if value else 'All done'
+                self.done(title, f'{count} clips and {count} teasers saved.{note}' if title == 'All done' else
+                          f'{count - len(value)} of {count} clips finished.{note}', self.batch['output'])
             else:
                 log(self.home, f'error: {value}')
                 self.done('Could not finish', value)
@@ -484,21 +510,25 @@ class Worker:
                 self.reply(result)
             elif result['status'] == 'error' and self.stage != 'teasers':
                 log(self.home, f"Resolve error: {result.get('message', '')}")
-                if self.stage == 'rendering':
-                    self.teaser_queue.put(None)     # stop the teaser worker; clips that finished keep their teasers
                 if self.editor:
                     self.editor.close_quietly()
                     self.editor = None
-                self.done('Could not finish', result.get('message', ''))
+                if self.stage == 'rendering':
+                    self.end_render(result.get('message', ''))     # clips that rendered still get their teasers
+                else:
+                    self.done('Could not finish', result.get('message', ''))
             elif result['status'] == 'complete' and self.stage == 'rendering' and mine:
                 log(self.home, 'Resolve finished rendering; finishing teasers')
-                self.queue_teasers(j['name'] for j in self.batch['jobs'])
-                self.teaser_queue.put(None)
-                self.stage = 'teasers'
-                count = len(self.batch['jobs'])
-                self.show('Making teasers', f'{self.teasers_made} of {count} teasers made…', self.teasers_made / count * 100)
+                self.finished_names.update(j['name'] for j in self.batch['jobs'])
+                self.end_render()
             elif result['status'] == 'rendering' and self.stage == 'rendering' and mine:
-                self.queue_teasers(result.get('finished') or [])
+                self.finished_names.update(result.get('finished') or [])
+                if result.get('restarts', 0) > self.resolve_restarts:
+                    self.resolve_restarts = result['restarts']
+                    log(self.home, f"Resolve stalled or failed; {result.get('message', '')}")
+                if result.get('states') and result['states'] != self.resolve_states:
+                    self.resolve_states = result['states']
+                    log(self.home, f"Resolve jobs: {self.resolve_states}")
                 self.message.set(result.get('message', '') + (f' · {self.teasers_made} teasers made' if self.teasers_made else ''))
                 self.progress['value'] = result.get('progress', 0)
         if self.waiting and time.time() - self.waiting > 120 and self.editor:
@@ -507,8 +537,8 @@ class Worker:
                                        'the Audio Sections script running? Close this window and run it again.'))
         # Queueing many jobs and saving a big project can take minutes; Resolve reports each queued job.
         if self.stage == 'rendering' and time.time() - max(self.last_update, resolve_heartbeat(self.prefs)) > 300:
-            log(self.home, 'gave up: no word from Resolve for 5 minutes')
-            self.done('Could not finish', 'Resolve stopped responding. Check its render queue, then run Audio Sections again.')
+            log(self.home, 'no word from Resolve for 5 minutes; finishing the clips that render')
+            self.end_render('Resolve stopped responding. Check its render queue.')
         request = read_pref(self.prefs, 'AudioSectionsRequestV2')
         if self.stage == 'idle' and request and request.get('id') != self.seen:
             self.open_editor(request)
