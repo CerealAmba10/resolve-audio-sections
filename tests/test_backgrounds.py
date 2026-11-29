@@ -83,6 +83,17 @@ class BackgroundTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.app.post('/api/backgrounds/start', {'folder': self.path, 'model': model}, None)
 
+    def test_deleting_a_download_frees_it_and_the_last_takes_the_worker(self):
+        tools = Path(self.temp.name) / 'tools'
+        for name in (backgrounds.MODELS['soft'], backgrounds.WORKER, 'bgremove.tag'):
+            (tools / name).write_bytes(b'12345')
+        self.assertEqual(self.app.get('/api/backgrounds', {'folder': [self.path]})['sizes'], {'general': 5, 'soft': 5})
+        self.app.post('/api/backgrounds/uninstall', {'model': 'soft'}, None)
+        self.assertEqual(sorted(p.name for p in tools.iterdir()), sorted([backgrounds.MODELS['general'], backgrounds.WORKER, 'bgremove.tag']))
+        self.app.post('/api/backgrounds/uninstall', {'model': 'general'}, None)
+        self.assertEqual(list(tools.iterdir()), [])
+        self.assertTrue((self.folder / 'a.jpg').is_file())  # images are never touched
+
 
 if __name__ == '__main__':
     unittest.main()

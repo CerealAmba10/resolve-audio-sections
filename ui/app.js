@@ -431,7 +431,7 @@ async function refreshRotation(force = false) {
 }
 
 /* Backgrounds */
-const bg = {images: [], job: {status: 'idle', items: []}, ready: {}, picked: new Set(), timer: null};
+const bg = {images: [], job: {status: 'idle', items: []}, ready: {}, sizes: {}, picked: new Set(), timer: null};
 const BG_HINTS = {general: 'Standard is the steadiest at telling the subject from the scenery.',
   people: 'People keeps only the person, and drops props and things they hold or wear that stick out.',
   soft: 'Soft edges keeps the finest hair and fur, but leaves in scenery more often.'};
@@ -455,6 +455,8 @@ function renderBackgrounds() {
   const next = job.status === 'running' && job.items.find(i => i.status === 'queued');
   $('bg-setup').hidden = bgReady();
   $('bg-model').disabled = bgBusy();
+  $('bg-uninstall').hidden = !bg.sizes[bgModel()] || bgBusy();
+  $('bg-uninstall').textContent = `Delete this download (${Math.round((bg.sizes[bgModel()] || 0) / 1e6)} MB)`;
   $('bg-model-hint').textContent = BG_HINTS[bgModel()];
   $('bg-download').disabled = job.status === 'downloading';
   $('bg-download').textContent = job.status === 'downloading' ? `Downloading ${Math.round(job.progress * 100)}%` : 'Download';
@@ -785,6 +787,12 @@ $('manual-mark').onclick = run(() => markUploaded([...manual.picked]));
 $('manual-refresh').onclick = run(() => refreshRotation());
 $('manual-force').onclick = run(() => refreshRotation(true));
 $('bg-download').onclick = run(async () => { await api('/api/backgrounds/setup', {model: bgModel()}); await loadBackgrounds(); });
+$('bg-uninstall').onclick = run(async () => {
+  const name = $('bg-model').selectedOptions[0].textContent;
+  if (!confirm(`Delete the ${name} download to free ${Math.round(bg.sizes[bgModel()] / 1e6)} MB? Your cutouts stay, and it can be downloaded again.`)) return;
+  await api('/api/backgrounds/uninstall', {model: bgModel()});
+  await loadBackgrounds();
+});
 $('bg-model').onchange = () => { localStorage.setItem('bg-model', bgModel()); renderBackgrounds(); };
 $('bg-start').onclick = run(async () => {
   await api('/api/backgrounds/start', {folder: state.folder, fps: [...bg.picked], model: bgModel()});

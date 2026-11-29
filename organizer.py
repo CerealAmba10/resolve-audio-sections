@@ -21,7 +21,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 import backgrounds
 import library
 
-VERSION = '1.3.1'
+VERSION = '1.3.2'
 PORT = 47833
 REPO = 'CerealAmba10/resolve-audio-sections'
 ASSET = 'DuckysClipOrganizer.exe'
@@ -352,6 +352,11 @@ class App:
             self.cutouts.start([(i['path'], i['out']) for i in self.images(self.known(body['folder']))
                                 if i['fp'] in wanted or (not wanted and not i['done'])], body.get('model'))
             return dict(ok=True)
+        if path == '/api/backgrounds/uninstall':
+            if self.cutouts.busy():
+                raise ValueError('Wait for the batch to finish first.')
+            backgrounds.uninstall(self.cutouts.tools, body.get('model'))
+            return dict(ok=True)
         if path == '/api/backgrounds/cancel':
             self.cutouts.cancel()
             return dict(ok=True)
@@ -430,7 +435,10 @@ class App:
                         videos=sum(Path(n).suffix.lower() in library.VIDEO for n in names))
         if path == '/api/backgrounds':
             folder = query.get('folder', [''])[0]
-            return dict(ready={key: backgrounds.ready(self.cutouts.tools, key) for key in backgrounds.MODELS}, job=self.cutouts.state,
+            tools = self.cutouts.tools
+            return dict(ready={key: backgrounds.ready(tools, key) for key in backgrounds.MODELS}, job=self.cutouts.state,
+                        sizes={key: backgrounds.model(tools, key).stat().st_size for key in backgrounds.MODELS
+                               if backgrounds.model(tools, key).is_file()},
                         images=self.images(self.known(folder)) if folder else [])
         if path == '/api/state':
             return self.state()

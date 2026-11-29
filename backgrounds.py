@@ -45,6 +45,14 @@ def ready(tools, key):
     return bool(command(tools)) and model(tools, key).is_file() and current(tools)
 
 
+def uninstall(tools, key):
+    """Delete one method's model; with the last one gone, the worker goes too. Everything can be downloaded again."""
+    model(tools, key).unlink(missing_ok=True)
+    if not any(model(tools, k).is_file() for k in MODELS):
+        for name in (WORKER, 'bgremove.tag'):
+            (Path(tools) / 'tools' / name).unlink(missing_ok=True)
+
+
 def download(tools, key, progress):
     """Fetch the worker (if missing or out of date) and this model (if missing), each checked against GitHub's SHA-256."""
     target = Path(tools) / 'tools'
