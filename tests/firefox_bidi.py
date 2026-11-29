@@ -122,7 +122,9 @@ def launch(profile, url='about:blank', headless=True, prefs=None):
         probe_port.bind(('127.0.0.1', 0))
         port = probe_port.getsockname()[1]
     args = [find_firefox(), '-profile', str(profile), '-no-remote', '-new-instance', '-remote-allow-system-access', '--remote-debugging-port', str(port)]
-    process = subprocess.Popen(args + (['-headless'] if headless else []) + [url])
+    # Newer Firefox reads the environment variable; older ones only the flag above.
+    process = subprocess.Popen(args + (['-headless'] if headless else []) + [url],
+                               env={**os.environ, 'MOZ_REMOTE_ALLOW_SYSTEM_ACCESS': '1'})
     for attempt in range(2):  # a brand-new profile's first start can drop the first connection
         try:
             bidi = Bidi(port)
