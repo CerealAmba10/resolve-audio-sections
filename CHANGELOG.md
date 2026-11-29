@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.24
+
+- The Auto button in the Audio tracks panel is no longer cut off in dark mode, and the level it found shows
+  beside it again.
+
 ## 1.23
 
 - Dark mode: tick Dark mode at the bottom right of the Audio Sections window. It applies to every window at

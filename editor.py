@@ -106,7 +106,7 @@ class Editor:
         tracks.grid(row=0, column=0, sticky='nsew')
         for row, track in enumerate(self.tracks):
             ttk.Label(tracks, text=track['label'] + ('' if track['enabled'] else '  (off in Resolve)'),
-                      width=28).grid(row=row, column=0, sticky='w')
+                      width=18).grid(row=row, column=0, sticky='w')
             box = ttk.Combobox(tracks, textvariable=track['role'], values=ROLES, state='readonly', width=11)
             box.grid(row=row, column=1, padx=6, pady=2)
             ttk.Label(tracks, text='Silence below').grid(row=row, column=2, padx=(10, 4))
