@@ -534,6 +534,10 @@ class Editor:
         return [s for s in self.sections if s['use'] and s['keep']]
 
     def first_number(self):
+        """With thumbnails on, file numbers follow Next TEASER # (so the name matches the number on the thumbnail and
+        Reset to 1 restarts both); otherwise they continue after the highest number in the folder or render queue."""
+        if hasattr(self, 'teaser_next') and self.thumb_settings():
+            return self.next_teaser()
         taken = d.existing_names(self.folder.get()) + list(self.request.get('queued', []))
         return d.next_number(self.stem.get().strip(), taken)
 
@@ -758,7 +762,8 @@ class Editor:
             name = f'{stem} {number}'
             for output in (name, name + 'T'):
                 if (folder / (output + '.mp4')).exists():
-                    return messagebox.showerror('Already exists', f'{output}.mp4 already exists in that folder.', parent=self.win)
+                    return messagebox.showerror('Already exists', f'{output}.mp4 already exists in that folder.\n\n'
+                                                'Change the file name, the folder or Next TEASER #.', parent=self.win)
             base = self.target['start'] if self.target else self.timeline['start']
             jobs.append(dict(name=name, teaser=name + 'T', mark_in=base + first, thumb_seconds=self.clip_thumb_seconds(s),
                              mark_out=base + last, frames=last - first + 1, first=first, last=last,

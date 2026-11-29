@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.22
+
+- With thumbnails on, file numbers follow Next TEASER #: clip 5 is "name 5" with "TEASER: 5" on it, and Reset
+  to 1 restarts both. Rendering is refused if a file with that name already exists (change the name, the
+  folder or the number). Without thumbnails, numbering still continues after the files in the folder.
+
 ## 1.21
 
 - Lighter on Resolve during long renders: the script checks every 3 seconds instead of every second, only asks
