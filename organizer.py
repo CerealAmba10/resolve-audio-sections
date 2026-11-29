@@ -18,16 +18,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
+import backgrounds
 import library
 
-VERSION = '1.2.0'
+VERSION = '1.3.0'
 PORT = 47833
 REPO = 'CerealAmba10/resolve-audio-sections'
 ASSET = 'DuckysClipOrganizer.exe'
 HELPER_SITES = ('Fansly', 'RedGifs', 'Pornhub Shorts')
 UI = Path(getattr(sys, '_MEIPASS', Path(__file__).parent)) / 'ui'
 STATIC = {'/': ('index.html', 'text/html'), '/app.js': ('app.js', 'text/javascript'),
-          '/app.css': ('app.css', 'text/css'), '/icon.svg': ('icon.svg', 'image/svg+xml')}
+          '/app.css': ('app.css', 'text/css'), '/icon.png': ('icon.png', 'image/png')}
 HEADER = 'X-Clip-Organizer'  # sites can't send custom headers here without a CORS preflight, which is refused
 
 
@@ -120,6 +121,7 @@ class App:
         self.window = None  # the app window, once open
         self.helper_seen = None
         self.ffmpeg = 'ready' if ffmpeg_ready() else 'missing'
+        self.cutouts = backgrounds.Jobs(tools_home())
 
     def clip_rows(self, folder):
         used = library.last_used(self.db)
@@ -342,6 +344,26 @@ class App:
                 install_update(self.release, server)
                 return dict(installing=True)
             return self.release
+        if path == '/api/backgrounds/setup':
+            self.cutouts.setup()  # goes online, and only when asked: one download of the worker and its model
+            return dict(ok=True)
+        if path == '/api/backgrounds/start':
+            wanted = set(body.get('fps') or [])
+            self.cutouts.start([(i['path'], i['out']) for i in self.images(self.known(body['folder']))
+                                if i['fp'] in wanted or (not wanted and not i['done'])])
+            return dict(ok=True)
+        if path == '/api/backgrounds/cancel':
+            self.cutouts.cancel()
+            return dict(ok=True)
+        if path == '/api/backgrounds/open':
+            target = Path(self.known(body['folder'])) / library.CUTOUT_DIR
+            image = next((i for i in self.images(body['folder']) if i['fp'] == body.get('fp') and i['done']), None)
+            if image:
+                subprocess.Popen(['explorer', '/select,', image['out']])
+            else:
+                target.mkdir(exist_ok=True)
+                os.startfile(target)
+            return dict(ok=True)
         if path == '/api/ffmpeg':
             if self.ffmpeg in ('missing', 'error'):
                 self.ffmpeg = 'downloading'
@@ -375,6 +397,15 @@ class App:
         except (OSError, ValueError, subprocess.SubprocessError):
             self.ffmpeg = 'error'
 
+    def images(self, folder):
+        """The folder's images, each with where its cutout goes: "No background/<same subfolder>/<name>.png"."""
+        rows = []
+        for c in self.db.execute('SELECT fp, name FROM clips WHERE folder=? AND missing=0 ORDER BY name', (folder,)):
+            if Path(c['name']).suffix.lower() in backgrounds.IMAGES:
+                out = Path(folder) / library.CUTOUT_DIR / Path(c['name']).with_suffix('.png')
+                rows.append(dict(fp=c['fp'], name=c['name'], path=str(Path(folder) / c['name']), out=str(out), done=out.is_file()))
+        return rows
+
     def length(self, path):
         """Seconds of video, 0 if unknown (no FFmpeg): the backup check for teasers named like their clip."""
         return (self.probe(str(path)) or {}).get('duration') or 0
@@ -397,6 +428,10 @@ class App:
             names = [r['name'] for r in self.db.execute('SELECT name FROM clips WHERE folder=? AND missing=0', (folder,))]
             return dict(month=now.strftime('%B %Y'), items=items, files=len(names),
                         videos=sum(Path(n).suffix.lower() in library.VIDEO for n in names))
+        if path == '/api/backgrounds':
+            folder = query.get('folder', [''])[0]
+            return dict(ready=backgrounds.ready(tools_home()), job=self.cutouts.state,
+                        images=self.images(self.known(folder)) if folder else [])
         if path == '/api/state':
             return self.state()
         if path == '/api/clips':

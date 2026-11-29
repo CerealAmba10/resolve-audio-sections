@@ -75,7 +75,7 @@ def fingerprint(path):
 def media_files(folder, skip=()):
     """Media in the folder and its subfolders, oldest first. Batch folders (copies) in `skip` are left out."""
     folder = Path(folder).resolve()
-    skip = [Path(s).resolve() for s in skip] + [folder / MANUAL_DIR]
+    skip = [Path(s).resolve() for s in skip] + [folder / MANUAL_DIR, folder / CUTOUT_DIR]
     files = [p for p in folder.rglob('*') if p.is_file() and p.suffix.lower() in MEDIA and not p.name.startswith('.renaming-')
              and not any(s == p.parent or s in p.parents for s in skip)]
     return sorted(files, key=lambda p: (p.stat().st_mtime, p.name))
@@ -526,6 +526,7 @@ def unmark_uploaded(db, item):
 
 
 MANUAL_DIR = 'Manual uploads'  # copies of each month's pool, left out of the library like batch copies
+CUTOUT_DIR = 'No background'  # images with the background removed, made from library images
 
 
 def rotation_folder(db, platform, now, create=True):

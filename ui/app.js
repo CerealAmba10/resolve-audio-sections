@@ -56,7 +56,7 @@ const label = key => {
 /* Routing and shell */
 function view() {
   const name = location.hash.slice(1) || 'library';
-  for (const v of ['welcome', 'library', 'organize', 'batch', 'manual', 'activity', 'sites']) $(`view-${v}`).hidden = true;
+  for (const v of ['welcome', 'library', 'organize', 'batch', 'manual', 'backgrounds', 'activity', 'sites']) $(`view-${v}`).hidden = true;
   for (const a of document.querySelectorAll('.nav a')) {
     if (a.dataset.view === name) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
@@ -76,7 +76,7 @@ function view() {
   $('top-actions').replaceChildren(...(name === 'library' && folder ? [
     el('button', {class: 'ghost', onclick: run(rescan)}, 'Rescan'),
     el('button', {class: 'ghost', onclick: run(() => removeFolder(folder.path))}, 'Remove from library')] : []));
-  run({library: loadLibrary, organize: loadOrganize, batch: loadBatch, manual: loadManual, activity: loadActivity,
+  run({library: loadLibrary, organize: loadOrganize, batch: loadBatch, manual: loadManual, backgrounds: loadBackgrounds, activity: loadActivity,
        sites: loadSites}[name])();
 }
 
@@ -430,6 +430,59 @@ async function refreshRotation(force = false) {
   await loadManual();
 }
 
+/* Backgrounds */
+const bg = {images: [], job: {status: 'idle', items: []}, ready: false, picked: new Set(), timer: null};
+const bgBusy = () => ['running', 'downloading'].includes(bg.job.status);
+
+async function loadBackgrounds() {
+  clearTimeout(bg.timer);
+  const was = bg.job.status;
+  Object.assign(bg, await api(`/api/backgrounds?folder=${encodeURIComponent(state.folder)}`));
+  bg.picked = new Set([...bg.picked].filter(fp => bg.images.some(i => i.fp === fp)));
+  renderBackgrounds();
+  if (was === 'running' && bg.job.status === 'done') toast('Backgrounds removed.');
+  if (bgBusy() && location.hash === '#backgrounds') bg.timer = setTimeout(run(loadBackgrounds), 1000);
+}
+
+function renderBackgrounds() {
+  const job = bg.job, working = Object.fromEntries(job.items.map(i => [i.file, i]));
+  const next = job.status === 'running' && job.items.find(i => i.status === 'queued');
+  $('bg-setup').hidden = bg.ready;
+  $('bg-download').disabled = job.status === 'downloading';
+  $('bg-download').textContent = job.status === 'downloading' ? `Downloading ${Math.round(job.progress * 100)}%` : 'Download';
+  const done = bg.images.filter(i => i.done).length;
+  $('bg-status').textContent = job.status === 'running'
+    ? `${job.items.filter(i => i.status !== 'queued').length} of ${job.items.length} done` +
+      (job.gpu === false ? ' · on the processor, which is slow (the graphics card ran out of memory)' : job.gpu ? ' · on the graphics card' : ' · starting')
+    : job.status === 'error' ? job.message : `${bg.images.length} images · ${done} with the background removed`;
+  $('bg-status').classList.toggle('error', job.status === 'error');
+  $('bg-list').replaceChildren(...bg.images.map(i => {
+    const item = working[i.path], name = i.name.split('/').pop();
+    const status = item?.status === 'error' ? `Failed: ${item.error}` : item === next ? 'Working…'
+      : item?.status === 'queued' && job.status === 'running' ? 'Queued' : i.done ? 'Background removed' : 'Not done';
+    return el('li', {},
+      el('input', {type: 'checkbox', 'aria-label': `Select ${name}`, checked: bg.picked.has(i.fp), disabled: bgBusy(),
+        onchange: e => { e.target.checked ? bg.picked.add(i.fp) : bg.picked.delete(i.fp); bgFooter(); }}),
+      thumb(i.fp),
+      el('div', {}, el('div', {class: 'clip-name'}, name),
+        el('div', {class: `small ${item?.status === 'error' ? 'failed' : i.done ? 'reason fresh' : 'muted'}`}, status)),
+      i.done ? el('button', {class: 'ghost small', onclick: run(() => api('/api/backgrounds/open', {folder: state.folder, fp: i.fp}))}, 'Show cutout') : el('span'),
+      el('span'));
+  }));
+  $('bg-empty').hidden = bg.images.length > 0;
+  bgFooter();
+}
+
+function bgFooter() {
+  const todo = bg.picked.size || bg.images.filter(i => !i.done).length;
+  $('bg-all').checked = bg.images.length > 0 && bg.picked.size === bg.images.length;
+  $('bg-all').disabled = !bg.images.length || bgBusy();
+  $('bg-cancel').hidden = bg.job.status !== 'running';
+  $('bg-start').disabled = !bg.ready || bgBusy() || !todo;
+  $('bg-start').textContent = bg.picked.size ? `Remove ${todo} background${todo === 1 ? '' : 's'}`
+    : todo ? `Remove ${todo} remaining` : 'Remove backgrounds';
+}
+
 /* Activity */
 async function loadActivity() {
   const data = await api('/api/activity');
@@ -721,6 +774,18 @@ $('manual-all').onchange = () => {
 $('manual-mark').onclick = run(() => markUploaded([...manual.picked]));
 $('manual-refresh').onclick = run(() => refreshRotation());
 $('manual-force').onclick = run(() => refreshRotation(true));
+$('bg-download').onclick = run(async () => { await api('/api/backgrounds/setup', {}); await loadBackgrounds(); });
+$('bg-start').onclick = run(async () => {
+  await api('/api/backgrounds/start', {folder: state.folder, fps: [...bg.picked]});
+  bg.picked.clear();
+  await loadBackgrounds();
+});
+$('bg-cancel').onclick = run(async () => { await api('/api/backgrounds/cancel', {}); await loadBackgrounds(); });
+$('bg-open').onclick = run(() => api('/api/backgrounds/open', {folder: state.folder}));
+$('bg-all').onchange = () => {
+  bg.picked = new Set($('bg-all').checked ? bg.images.map(i => i.fp) : []);
+  renderBackgrounds();
+};
 $('manual-folder').onclick = run(async () => {
   toast('Copying this month’s videos…');
   await api('/api/rotation/folder', {platform: manualSite()});

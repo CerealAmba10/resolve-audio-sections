@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ducky’s Clip Organizer</title>
-<link rel="icon" href="/icon.svg">
+<link rel="icon" href="/icon.png">
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
@@ -15,6 +15,7 @@
       <a href="#organize" data-view="organize">Organize</a>
       <a href="#batch" data-view="batch">Batch</a>
       <a href="#manual" data-view="manual">Manual uploads</a>
+      <a href="#backgrounds" data-view="backgrounds">Backgrounds</a>
       <a href="#activity" data-view="activity">Activity</a>
       <a href="#sites" data-view="sites">Sites</a>
     </nav>
@@ -165,6 +166,27 @@
         <button class="ghost" id="manual-refresh">New rotation</button>
         <button class="ghost" id="manual-force" title="Pick 30 from the selected folder now, whatever the file type">Grab 30 files</button>
         <button class="primary" id="manual-mark" disabled>Mark uploaded</button>
+      </div>
+    </section>
+
+    <section class="view" id="view-backgrounds" hidden>
+      <div class="banner" id="bg-setup" hidden>
+        <span id="bg-setup-text">Removing backgrounds needs a one-time download (about 550 MB, checksum-verified).
+          After that it runs on this computer's graphics card, with nothing sent anywhere.</span>
+        <button class="ghost" id="bg-download">Download</button>
+      </div>
+      <div class="toolbar">
+        <span class="summary bg-status" id="bg-status"></span>
+      </div>
+      <p class="hint">Cuts the subject out of every image in this folder, hair and soft edges included, and saves each as
+        a transparent PNG in <b>No background</b>. Originals are never changed, and the cutouts stay out of the library.</p>
+      <ol class="batch-list manual-list" id="bg-list"></ol>
+      <p class="empty" id="bg-empty" hidden>No images in this folder (.jpg, .png or .webp).</p>
+      <div class="actions sticky">
+        <label class="check"><input type="checkbox" id="bg-all"> Select all</label>
+        <button class="ghost" id="bg-open">Open folder</button>
+        <button class="ghost" id="bg-cancel" hidden>Cancel</button>
+        <button class="primary" id="bg-start" disabled>Remove backgrounds</button>
       </div>
     </section>
 
