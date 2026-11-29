@@ -9,6 +9,7 @@ from tkinter import colorchooser, filedialog, ttk
 
 from PIL import Image, ImageTk
 
+import theme
 from thumbnail import compose, for_job, layout_with, load_titles, mirrored
 
 TILE_W, TILE_H = 224, 126
@@ -165,6 +166,7 @@ class ThumbnailReview:
         if self.screencaps:
             threading.Thread(target=self.grab_screencaps, daemon=True).start()
             self.win.after(200, self.collect_shots)
+        theme.window(self.win)
         self.select(0)
         self.filling = True
         self.win.after(10, self.draw_tiles)

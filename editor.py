@@ -1,5 +1,6 @@
 """Choose primary/background tracks, preview the cuts and pick which clips to render."""
 import hashlib
+import json
 import os
 import queue
 import threading
@@ -8,6 +9,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 import detection as d
+import theme
 from updater import VERSION
 from media import STILL_TYPES, Cancelled, still_video, track_envelope
 from review import ThumbnailReview
@@ -209,6 +211,9 @@ class Editor:
         if self.check_updates:
             ttk.Button(footer, text='Check for updates', command=self.check_updates).pack(side='left', padx=(8, 16))
         ttk.Label(footer, textvariable=self.status, foreground=COLORS['dim']).pack(side='left')
+        self.dark = tk.BooleanVar(value=theme.dark)
+        ttk.Checkbutton(footer, text='Dark mode', variable=self.dark, command=self.set_dark).pack(side='right')
+        theme.window(self.win)
         if self.loaded is not None:
             self.status.set(f'Showing the {len(self.loaded)} pieces of this cuts timeline as they are in Resolve. '
                             'Change any setting to cut automatically instead.')
@@ -491,6 +496,14 @@ class Editor:
             track['threshold'].set(track['auto'])
 
     # ---------- detection ----------
+    def set_dark(self):
+        self.settings['dark'] = bool(self.dark.get())
+        theme.apply(self.win.master, self.settings['dark'])
+        try:
+            (self.home / 'settings.json').write_text(json.dumps(self.settings, indent=2), encoding='utf-8')
+        except OSError:
+            pass
+
     def setting(self, key):
         try:
             return max(0.0, float(self.values[key].get()))

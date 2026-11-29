@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.23
+
+- Dark mode: tick Dark mode at the bottom right of the Audio Sections window. It applies to every window at
+  once and is remembered.
+
 ## 1.22
 
 - With thumbnails on, file numbers follow Next TEASER #: clip 5 is "name 5" with "TEASER: 5" on it, and Reset

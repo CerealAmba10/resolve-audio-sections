@@ -18,6 +18,7 @@ from pathlib import Path
 from tkinter import messagebox, ttk
 
 import detection as d
+import theme
 from editor import Editor
 import updater
 from media import Cancelled, clip_complete, finish_full, frame_count, make_teaser, resource_path, video_size
@@ -194,7 +195,7 @@ class Worker:
         self.events = queue.Queue()
         self.root = tk.Tk()
         self.root.withdraw()
-        ttk.Style().theme_use('vista' if 'vista' in ttk.Style().theme_names() else 'clam')
+        theme.apply(self.root, self.settings.get('dark', False))
         self.window = tk.Toplevel(self.root)
         self.window.title('Audio Sections')
         self.window.minsize(480, 210)      # grows with a long message, so the button stays in view
