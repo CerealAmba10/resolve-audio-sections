@@ -20,7 +20,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 import library
 
-VERSION = '1.1.2'
+VERSION = '1.2.0'
 PORT = 47833
 REPO = 'CerealAmba10/resolve-audio-sections'
 ASSET = 'DuckysClipOrganizer.exe'
@@ -545,7 +545,7 @@ def open_window(app):
     except (AttributeError, OSError):
         pass
     app.window = webview.create_window("Ducky’s Clip Organizer", f'http://127.0.0.1:{PORT}/', width=1320, height=860,
-                                       min_size=(900, 600), background_color='#1c1a17')
+                                       min_size=(900, 600), background_color='#202020')
     try:
         webview.start(private_mode=False, storage_path=str(library.DATA / 'window'),  # keeps view settings
                       icon=str(UI / 'icon.ico'))
