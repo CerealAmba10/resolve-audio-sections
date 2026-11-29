@@ -121,8 +121,8 @@ the number on full clips as well. Select a clip in the list to give it its own d
 cover picture). The thumbnail is also embedded as each MP4's cover; tick **Save as .png** to keep the
 pictures beside the videos too.
 
-Add a **Logo** picture and **Extra text** of up to three lines (Impact, white with a black outline) if
-you like.
+Add a **Logo** picture and up to two **Extra text** blocks of up to ten lines each (Impact, white with a
+black outline) if you like; each is its own element in the editor, and a long block shrinks to fit the frame.
 
 Pick several files at once for **Background** to mix pictures, and add **Character** pictures (cut-outs of
 a person as transparent PNGs) to stand in every thumbnail. **Title colours**: click **+** to add a colour,

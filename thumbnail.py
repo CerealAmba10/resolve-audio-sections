@@ -150,10 +150,11 @@ DEFAULT_LAYOUT = {
     'logo': dict(x=0.87, y=0.79, size=1.0, angle=0.0, visible=True),
     'character': dict(x=0.74, y=0.58, size=1.0, angle=0.0, visible=True, flip=False),
     'text': dict(x=0.17, y=0.87, size=1.0, angle=0.0, visible=True, value='', fill='#ffffff', outline='#000000'),
+    'text2': dict(x=0.50, y=0.62, size=1.0, angle=0.0, visible=True, value='', fill='#ffffff', outline='#000000'),
     'filter': dict(color='#ff3fa4', strength=0.0),
 }
 ELEMENTS = tuple(DEFAULT_LAYOUT)
-MAX_TEXT_LINES = 3
+MAX_TEXT_LINES = 10
 _blocks, _backgrounds = {}, {}
 
 
@@ -222,10 +223,11 @@ def element_block(kind, spec, content, width, height, fonts):
     elif kind == 'label' and content:
         size = round(height * 0.075 * spec['size']) * 2
         block = styled([content.upper()], ImageFont.truetype(label_font, size), size, fill or WHITE, outline or CYAN, bold=0.04)
-    elif kind == 'text' and content:
-        size = round(height * 0.11 * spec['size']) * 2
+    elif kind in ('text', 'text2') and content:
         impact = installed(('impact.ttf',)) or label_font
         lines = [line for line in content.splitlines() if line.strip()][:MAX_TEXT_LINES] or [content]
+        # Many lines shrink so the block still fits the frame's height.
+        size = round(min(height * 0.11 * spec['size'], height * 0.92 / (1.05 * (len(lines) - 1) + 1.1))) * 2
         block = styled(lines, ImageFont.truetype(impact, size), size, fill or WHITE, outline or (0, 0, 0), spacing=1.05, bold=0, outer=0.06,
                        glow=0.04, glow_strength=0.35, rim_alpha=0)
     elif kind == 'character' and content:
@@ -263,9 +265,10 @@ def compose(background, title, label, width, height, layout=None, logo=None, fon
         _backgrounds[key] = picture
     frame = _backgrounds[key].copy()
     contents = dict(title=title or '', label=label or '', logo=str(logo) if logo else '', text=layout['text'].get('value', ''),
+                    text2=layout['text2'].get('value', ''),
                     character=str(character) if character else '')
     boxes = {}
-    for kind in ('character', 'logo', 'text', 'title', 'label'):
+    for kind in ('character', 'logo', 'text', 'text2', 'title', 'label'):
         spec = layout[kind]
         block = spec['visible'] and element_block(kind, spec, contents[kind], width, height, fonts)
         if block:

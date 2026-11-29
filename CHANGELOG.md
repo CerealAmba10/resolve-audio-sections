@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.19
+
+- Extra text takes up to 10 lines (a long block shrinks to fit the frame), and a second Extra text element
+  with the same settings sits beside it in the Thumbnail panel and the thumbnail editor.
+- The thumbnail editor's Back and Done buttons stay visible when its window is short.
+
 ## 1.18
 
 - Fix long batches stopping their teasers and thumbnails partway: Resolve can briefly report that nothing is

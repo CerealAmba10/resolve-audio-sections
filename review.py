@@ -14,7 +14,7 @@ from thumbnail import compose, for_job, layout_with, load_titles, mirrored
 TILE_W, TILE_H = 224, 126
 VIEW_W, VIEW_H = 864, 486
 SHOT_W, SHOT_H = 128, 72
-NAMES = (('title', 'Title'), ('label', 'TEASER'), ('character', 'Character'), ('logo', 'Logo'), ('text', 'Extra text'))
+NAMES = (('title', 'Title'), ('label', 'TEASER'), ('character', 'Character'), ('logo', 'Logo'), ('text', 'Extra text'), ('text2', 'Extra text 2'))
 
 
 def clock(seconds):
@@ -36,7 +36,7 @@ class ThumbnailReview:
 
         self.win = tk.Toplevel(master)
         self.win.title('Review thumbnails')
-        self.win.geometry(f'{TILE_W + VIEW_W + 330}x{VIEW_H + 320}')
+        self.win.geometry(f'{TILE_W + VIEW_W + 330}x{VIEW_H + 350}')
         self.win.protocol('WM_DELETE_WINDOW', self.back)
         self.win.lift()
         self.win.focus_force()
@@ -131,7 +131,7 @@ class ThumbnailReview:
             self.swatches[key].pack(side='left', padx=(4, 14))
         self.words_text = tk.StringVar()
         ttk.Label(controls, textvariable=self.words_text).pack(anchor='w', pady=(6, 0))
-        self.words = tk.Text(controls, width=28, height=3, font=('Segoe UI', 9), wrap='none')
+        self.words = tk.Text(controls, width=28, height=5, font=('Segoe UI', 9), wrap='none')
         self.words.pack(fill='x')
         self.words.bind('<KeyRelease>', lambda e: self.type_text())
         tint = ttk.LabelFrame(side, text='Colour filter on the picture', padding=6)
@@ -156,7 +156,7 @@ class ThumbnailReview:
         self.reset_button.pack(fill='x', pady=(4, 0))
 
         bottom = ttk.Frame(self.win, padding=(14, 8))
-        bottom.pack(fill='x', side='bottom')
+        bottom.pack(fill='x', side='bottom', before=body)    # always visible, even on a short screen
         ttk.Button(bottom, text='Back', command=self.back).pack(side='left')
         ttk.Button(bottom, text=finish_label or f'Render {len(jobs)} clips', command=self.render).pack(side='right')
         for path in dict.fromkeys((thumb.get('backgrounds') or [self.picture_file])
@@ -211,8 +211,8 @@ class ThumbnailReview:
         value, kind = self.words.get('1.0', 'end-1c'), self.kind.get()
         if self.quiet or kind in ('logo', 'character'):
             return
-        if kind == 'text':
-            return self.change(kind='text', value=value)
+        if kind in ('text', 'text2'):
+            return self.change(kind=kind, value=value)
         if kind == 'title':
             self.jobs[self.current]['title'] = ' '.join(value.split())
         else:
@@ -229,7 +229,7 @@ class ThumbnailReview:
             self.redraw([self.current])
 
     def edit_text(self, event):
-        if self.hit(event) in ('title', 'label', 'text'):
+        if self.hit(event) in ('title', 'label', 'text', 'text2'):
             self.words.focus_set()
             self.words.tag_add('sel', '1.0', 'end-1c')
             self.words.mark_set('insert', 'end-1c')
@@ -387,10 +387,11 @@ class ThumbnailReview:
             self.words.configure(state='normal')
             self.words.delete('1.0', 'end')
             self.words.insert('1.0', {'title': job['title'], 'label': self.label_of(self.current), 'logo': '', 'character': '',
-                                      'text': self.layout_of(self.current)['text'].get('value', '')}[kind])
+                                      'text': self.layout_of(self.current)['text'].get('value', ''),
+                                      'text2': self.layout_of(self.current)['text2'].get('value', '')}[kind])
             self.words_text.set({'title': 'Title (this thumbnail)', 'label': 'TEASER label (this thumbnail)',
                                  'logo': 'The logo has no text', 'character': 'Pictures: Character in the main window',
-                                 'text': 'Extra text (up to 3 lines)'}[kind])
+                                 'text': 'Extra text (up to 10 lines)', 'text2': 'Extra text 2 (up to 10 lines)'}[kind])
             if kind in ('logo', 'character'):
                 self.words.configure(state='disabled')
             self.strength.set(self.layout_of(self.current)['filter']['strength'])
@@ -448,7 +449,7 @@ class ThumbnailReview:
 
     # ---------- dragging ----------
     def hit(self, event):
-        return next((kind for kind in ('label', 'title', 'text', 'logo', 'character')
+        return next((kind for kind in ('label', 'title', 'text', 'text2', 'logo', 'character')
                      if kind in self.boxes and self.boxes[kind][0] <= event.x <= self.boxes[kind][2]
                      and self.boxes[kind][1] <= event.y <= self.boxes[kind][3]), None)
 

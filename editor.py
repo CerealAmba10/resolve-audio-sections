@@ -236,6 +236,7 @@ class Editor:
         self.thumb_logo = tk.StringVar(value=self.defaults.get('thumb_logo', ''))
         self.thumb_layout = layout_with(self.defaults.get('thumb_layout'))
         self.extra_text = tk.StringVar(value=self.thumb_layout['text'].get('value', ''))
+        self.extra_text2 = tk.StringVar(value=self.thumb_layout['text2'].get('value', ''))
         fonts = [('Fonts', '*.ttf *.otf *.ttc')]
         pictures = [('Pictures', '*.png *.jpg *.jpeg *.webp')]
         for row, (label, var, types, many) in enumerate([('Background', self.thumb_background, pictures, True),
@@ -254,12 +255,16 @@ class Editor:
         self.color_strip = ttk.Frame(panel)
         self.color_strip.grid(row=7, column=1, columnspan=2, sticky='w', pady=1)
         self.show_title_colors()
-        ttk.Label(panel, text='Extra text\n(up to 3 lines)').grid(row=6, column=0, sticky='nw')
-        lines = tk.Text(panel, width=22, height=3, font=('Segoe UI', 9), wrap='none')
-        lines.grid(row=6, column=1, columnspan=2, sticky='ew', pady=1)
-        lines.insert('1.0', self.extra_text.get())
-        lines.bind('<KeyRelease>', lambda e: self.extra_text.set(lines.get('1.0', 'end-1c')))
-        self.extra_text_box = lines
+        ttk.Label(panel, text='Extra text 1 / 2\n(up to 10 lines\neach)').grid(row=6, column=0, sticky='nw')
+        texts = ttk.Frame(panel)
+        texts.grid(row=6, column=1, columnspan=2, sticky='ew', pady=1)
+        self.extra_text_boxes = []
+        for var in (self.extra_text, self.extra_text2):
+            lines = tk.Text(texts, width=13, height=3, font=('Segoe UI', 9), wrap='none')
+            lines.pack(side='left', fill='x', expand=True, padx=(0, 3))
+            lines.insert('1.0', var.get())
+            lines.bind('<KeyRelease>', lambda e, v=var, box=lines: v.set(box.get('1.0', 'end-1c')))
+            self.extra_text_boxes.append(lines)
         ttk.Label(panel, text='Show at start of all clips (s)').grid(row=8, column=0, columnspan=2, sticky='w')
         ttk.Spinbox(panel, textvariable=self.thumb_seconds, from_=0, to=60, increment=0.5, width=6).grid(row=8, column=2)
         self.thumb_save_png = tk.BooleanVar(value=self.defaults.get('thumb_save_png', False))
@@ -376,7 +381,7 @@ class Editor:
         backgrounds = self.files(self.thumb_background)
         if not backgrounds:
             return None
-        layout = layout_with(self.thumb_layout, text=dict(value=self.extra_text.get()))
+        layout = layout_with(self.thumb_layout, text=dict(value=self.extra_text.get()), text2=dict(value=self.extra_text2.get()))
         if len(self.title_colors) == 1:
             layout['title']['fill'] = self.title_colors[0]
         return dict(background=backgrounds[0], backgrounds=backgrounds, characters=self.files(self.thumb_characters),
@@ -842,9 +847,10 @@ class Editor:
             self.thumb_background.set(thumb['background'])
         self.title_colors = list(thumb['title_colors'])
         self.show_title_colors()
-        self.extra_text.set(thumb['layout']['text'].get('value', ''))
-        self.extra_text_box.delete('1.0', 'end')
-        self.extra_text_box.insert('1.0', self.extra_text.get())
+        for kind, var, box in zip(('text', 'text2'), (self.extra_text, self.extra_text2), self.extra_text_boxes):
+            var.set(thumb['layout'][kind].get('value', ''))
+            box.delete('1.0', 'end')
+            box.insert('1.0', var.get())
         self.quiet = False
         self.win.deiconify()
 
