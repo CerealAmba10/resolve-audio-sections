@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 from detection import FLOOR_DB, HOP
@@ -24,9 +25,27 @@ def tool(name):
     return str(tool_path(name, resource_path('')))
 
 
-def run(args, **kwargs):
-    return subprocess.run(args, capture_output=True, encoding='utf-8', errors='replace',
-                          creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0), **kwargs)
+def run(args, cancel=None, timeout=None, **kwargs):
+    flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) | getattr(subprocess, 'BELOW_NORMAL_PRIORITY_CLASS', 0)
+    if cancel is None:
+        return subprocess.run(args, capture_output=True, encoding='utf-8', errors='replace', creationflags=flags,
+                              timeout=timeout, **kwargs)
+    # Stoppable: `cancel` is checked every second, so Stop ends even an hours-long encode (raises Cancelled).
+    process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding='utf-8', errors='replace',
+                               creationflags=flags, **kwargs)
+    deadline = time.time() + timeout if timeout else None
+    while True:
+        try:
+            out, err = process.communicate(timeout=1)
+            return subprocess.CompletedProcess(args, process.returncode, out, err)
+        except subprocess.TimeoutExpired:
+            late = deadline is not None and time.time() > deadline
+            if cancel.is_set() or late:
+                process.kill()
+                process.communicate()
+                if late:
+                    raise subprocess.TimeoutExpired(args, timeout)
+                raise Cancelled()
 
 
 def audio_channels(path):
@@ -168,7 +187,7 @@ def video_size(path):
     return int(width), int(height)
 
 
-def encode(source, target, fps, frames=None, fade=0.0, thumb=None, thumb_seconds=0.0, total=None):
+def encode(source, target, fps, frames=None, fade=0.0, thumb=None, thumb_seconds=0.0, total=None, cancel=None):
     """Re-encode (optionally only the first `frames` frames) with: the thumbnail picture shown for the first
     `thumb_seconds` (sound keeps playing), a fade-out over the last `fade` seconds, and the thumbnail as the
     MP4 cover image. `thumb` must be a picture at the video's size."""
@@ -193,7 +212,11 @@ def encode(source, target, fps, frames=None, fade=0.0, thumb=None, thumb_seconds
     if thumb:
         args += ['-map', '1:v', '-c:v:1', 'mjpeg', '-q:v:1', '2', '-disposition:v:1', 'attached_pic']
     # A whole-timeline clip can be hours long; allow well beyond real time before calling FFmpeg stuck.
-    result = run(args + ['-movflags', '+faststart', str(target)], timeout=max(3600, seconds * 4))
+    try:
+        result = run(args + ['-movflags', '+faststart', str(target)], timeout=max(3600, seconds * 4), cancel=cancel)
+    except Cancelled:
+        Path(target).unlink(missing_ok=True)
+        raise
     if result.returncode:
         Path(target).unlink(missing_ok=True)
         raise ValueError(f'Could not make {Path(target).name}:\n{result.stderr[-800:]}')
@@ -211,14 +234,14 @@ def screencap(source, seconds, target):
     partial.replace(target)
 
 
-def make_teaser(full, teaser, frames, fps, fade, thumb=None, thumb_seconds=0.0):
+def make_teaser(full, teaser, frames, fps, fade, thumb=None, thumb_seconds=0.0, cancel=None):
     """First `frames` frames of a rendered full clip, fading out at the end, with the thumbnail at the start."""
     if Path(teaser).exists():
         raise ValueError(f'{Path(teaser).name} already exists.')
-    encode(full, teaser, fps, frames, fade, thumb, thumb_seconds)
+    encode(full, teaser, fps, frames, fade, thumb, thumb_seconds, cancel=cancel)
 
 
-def finish_full(path, frames, fps, fade=0.0, thumb=None, thumb_seconds=0.0):
+def finish_full(path, frames, fps, fade=0.0, thumb=None, thumb_seconds=0.0, cancel=None):
     """Apply the fade-out and thumbnail to a rendered full clip in place. Without a fade or a shown thumbnail
     the picture is untouched: the cover image is just added (no re-encode)."""
     path = Path(path)
@@ -226,7 +249,7 @@ def finish_full(path, frames, fps, fade=0.0, thumb=None, thumb_seconds=0.0):
         return
     temporary = path.with_name(path.stem + '.finishing.mp4')
     if fade > 0 or thumb_seconds > 0:
-        encode(path, temporary, fps, None, fade, thumb, thumb_seconds, total=frames)
+        encode(path, temporary, fps, None, fade, thumb, thumb_seconds, total=frames, cancel=cancel)
     else:
         result = run([tool('ffmpeg'), '-hide_banner', '-nostdin', '-v', 'error', '-y', '-i', str(path), '-i', str(thumb),
                       '-map', '0:v:0', '-map', '0:a?', '-map', '1:v', '-c', 'copy', '-c:v:1', 'mjpeg', '-q:v:1', '2',

@@ -54,7 +54,7 @@ project = {GetName=function() return 'P' end,
         end
         if not slow_jobs then return {JobStatus='Complete', CompletionPercentage=100} end
         status_calls = status_calls + 1
-        return {JobStatus=status_calls > tonumber(id:sub(4)) * 6 and 'Complete' or 'Rendering', CompletionPercentage=50}
+        return {JobStatus=status_calls > n * 6 and 'Complete' or 'Rendering', CompletionPercentage=50}
     end}
 resolve = {GetProjectManager=function() return {GetCurrentProject=function() return project end,
     SaveProject=function() return true end} end}

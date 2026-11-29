@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.21
+
+- Lighter on Resolve during long renders: the script checks every 3 seconds instead of every second, only asks
+  about clips that are not finished, and saves Resolve's preferences only when something changed (it used to
+  rewrite them every second for the whole render). The helper's FFmpeg work runs at below-normal priority so
+  Resolve keeps the machine.
+- After Resolve crashes or is closed mid-render, Audio Sections opens again straight away instead of waiting on
+  the dead run: the helper finishes the clips that rendered (Stop skips that and opens it now).
+- Finish the last batch: running Audio Sections again on the same timeline offers to render the clips that did
+  not finish, with the same names, titles and thumbnails, and to make any missing teasers.
+- Stop now interrupts a teaser or thumbnail encode within a second, even an hours-long whole-timeline one.
+- The progress window grows with long messages so its button stays in view.
+- Fix hovering and dragging in the waveform (trimming clip edges, scrolling by drag), which had stopped
+  responding.
+
 ## 1.20
 
 - Teasers and thumbnails no longer stop partway through a long batch when the script in Resolve stops

@@ -20,7 +20,7 @@ from tkinter import messagebox, ttk
 import detection as d
 from editor import Editor
 import updater
-from media import clip_complete, finish_full, frame_count, make_teaser, resource_path, video_size
+from media import Cancelled, clip_complete, finish_full, frame_count, make_teaser, resource_path, video_size
 from thumbnail import deal_titles, for_job, load_titles, render as render_thumbnail
 
 PRESET = 'Audio Sections High'
@@ -111,7 +111,7 @@ def pieces_of(timeline):
     return d.pieces_from(items, timeline.get('markers') or [], int(timeline['start']), d.parse_fps(timeline['fps']))
 
 
-def finish_clip(batch, job):
+def finish_clip(batch, job, cancel=None):
     """Cut one teaser from its rendered full clip, then finish the clip (fade-out, thumbnail). Returns a warning or None.
     With a thumbnail, both files open on it for the clip's chosen seconds and get it as their cover (saved beside them
     as .png only if asked); the teaser shows "TEASER: N", the full clip only if asked."""
@@ -124,13 +124,13 @@ def finish_clip(batch, job):
     # The thumbnail pictures are kept beside the videos only if asked; otherwise they only feed the encodes.
     folder = Path(tempfile.mkdtemp(prefix='audio-sections-thumbs-')) if thumb and not thumb.get('save_png') else output
     try:
-        return _finish_clip(batch, job, full, frames, fps, output, thumb, seconds, folder)
+        return _finish_clip(batch, job, full, frames, fps, output, thumb, seconds, folder, cancel)
     finally:
         if folder != output:
             shutil.rmtree(folder, ignore_errors=True)
 
 
-def _finish_clip(batch, job, full, frames, fps, output, thumb, seconds, folder):
+def _finish_clip(batch, job, full, frames, fps, output, thumb, seconds, folder, cancel=None):
     teaser_thumb = full_thumb = None
     if thumb:
         width, height = video_size(full)
@@ -143,12 +143,21 @@ def _finish_clip(batch, job, full, frames, fps, output, thumb, seconds, folder):
         render_thumbnail(background, job.get('title', ''), label, width, height, **fonts).save(teaser_thumb)
         render_thumbnail(background, job.get('title', ''), label if thumb.get('full_label') or job.get('whole') else '',
                          width, height, **fonts).save(full_thumb)
-    make_teaser(full, output / (job['teaser'] + '.mp4'), job.get('teaser_frames', batch['teaser_frames']), fps,
-                batch['fade'], teaser_thumb, seconds)
+    teaser = output / (job['teaser'] + '.mp4')
+    make_teaser(full, teaser, job.get('teaser_frames', batch['teaser_frames']), fps, batch['fade'], teaser_thumb, seconds,
+                cancel=cancel)
     # After the teaser, so the teaser is cut from the untouched clip.
-    finish_full(full, frames or job['frames'], fps, batch.get('clip_fade', 0), full_thumb, seconds)
+    try:
+        finish_full(full, frames or job['frames'], fps, batch.get('clip_fade', 0), full_thumb, seconds, cancel=cancel)
+    except Cancelled:
+        teaser.unlink(missing_ok=True)      # stopped halfway: without its teaser the clip is offered again, whole
+        raise
     if frames is not None and frames != job['frames']:
         return f"{full.name}: {frames} frames rendered, {job['frames']} expected."
+
+
+QUEUED_NOTE = ('\n\nAudio Sections opens in Resolve when these are done. Click Stop to open it now; '
+               'clips left unfinished are offered again.')
 
 
 def timeline_key(request):
@@ -179,6 +188,7 @@ class Worker:
         self.result_seen = result_key(read_pref(self.prefs, 'AudioSectionsResultV1'))
         self.request = self.batch = self.editor = self.record = None
         self.seq, self.waiting = 0, None
+        self.queued_note, self.queued_request = '', None
         self.stage = 'idle'     # idle → editing → rendering → teasers → idle
         self.cancel = threading.Event()
         self.events = queue.Queue()
@@ -187,7 +197,7 @@ class Worker:
         ttk.Style().theme_use('vista' if 'vista' in ttk.Style().theme_names() else 'clam')
         self.window = tk.Toplevel(self.root)
         self.window.title('Audio Sections')
-        self.window.geometry('480x210')
+        self.window.minsize(480, 210)      # grows with a long message, so the button stays in view
         self.window.resizable(False, False)
         self.window.withdraw()
         self.window.protocol('WM_DELETE_WINDOW', self.close_window)
@@ -288,7 +298,65 @@ class Worker:
         except (OSError, ValueError):
             return {}
 
+    def unfinished_batch(self, request):
+        """The last batch rendered from this same timeline (unchanged) if some of its clips never finished:
+        (batch file, saved batch, jobs Resolve must render, jobs that only need their teaser)."""
+        name, timeline = request['timeline']['name'], request['timeline']
+        for path in sorted((self.home / 'batches').glob('2*.json'), reverse=True)[:20]:
+            try:
+                saved = json.loads(path.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                continue
+            batch, earlier = saved.get('batch'), saved.get('request') or {}
+            if not batch or 'jobs' not in batch or saved.get('resumed'):
+                continue
+            rendered_from = batch.get('timeline') or earlier.get('timeline', {}).get('name')
+            if project_key(earlier) != project_key(request) or rendered_from != name:
+                continue
+            if batch.get('timeline') is None and (earlier['timeline'].get('start'), earlier['timeline'].get('end')) != \
+                    (timeline.get('start'), timeline.get('end')):
+                return None
+            output = Path(batch['output'])
+            render = [j for j in batch['jobs'] if not clip_complete(output / (j['name'] + '.mp4'), j['frames'])]
+            finish = [j for j in batch['jobs'] if j not in render and not (output / (j['teaser'] + '.mp4')).exists()]
+            return (path, saved, render, finish) if render or finish else None
+        return None
+
+    def offer_resume(self, request):
+        found = self.unfinished_batch(request)
+        if not found:
+            return False
+        path, saved, render, finish = found
+        count = len(render) + len(finish)
+        if not messagebox.askyesno('Finish the last batch?', f'{count} clip(s) from your last render of '
+                                   f'"{request["timeline"]["name"]}" did not finish ({", ".join(j["name"] for j in render + finish)}).'
+                                   '\n\nRender and finish them now, with the same names, titles and thumbnails?',
+                                   parent=self.window):
+            saved['resumed'] = 'declined'
+            path.write_text(json.dumps(saved, indent=1), encoding='utf-8')
+            return False
+        saved['resumed'] = 'yes'
+        path.write_text(json.dumps(saved, indent=1), encoding='utf-8')
+        self.request, self.seen, self.seq, self.waiting = request, request['id'], 0, None
+        self.cancel.clear()
+        output = Path(saved['batch']['output'])
+        for job in render:       # a clip cut off by a crash cannot be read; Resolve renders it again from the start
+            partial = output / (job['name'] + '.mp4')
+            if partial.is_file() and frame_count(partial) is None:
+                partial.unlink()
+        order = {j['name']: n for n, j in enumerate(saved['batch']['jobs'])}
+        batch = dict(saved['batch'], jobs=sorted(render + finish, key=lambda j: order[j['name']]))
+        log(self.home, f"resuming: render {', '.join(j['name'] for j in render) or 'nothing'}; "
+            f"finish {', '.join(j['name'] for j in finish) or 'nothing'}")
+        self.render(batch, render=[j['name'] for j in render])
+        return True
+
     def open_editor(self, request):
+        try:
+            if self.offer_resume(request):
+                return
+        except Exception:
+            log(self.home, 'resume check failed:\n' + traceback.format_exc())
         self.request, self.seen, self.stage, self.seq, self.waiting = request, request['id'], 'editing', 0, None
         self.cancel.clear()
         self.window.withdraw()
@@ -362,7 +430,9 @@ class Worker:
         except OSError:
             pass
 
-    def render(self, batch):
+    def render(self, batch, render=None):
+        """Queue the batch in Resolve and finish its clips; `render` limits what Resolve renders (a resumed batch whose
+        other clips only need their teasers)."""
         self.batch, self.editor, self.stage = batch, None, 'rendering'
         if batch.get('thumb'):
             # Next "TEASER: N" numbers for this timeline, and one title per clip pair from the titles file.
@@ -373,22 +443,32 @@ class Worker:
                 for n, job in enumerate(batch['jobs']):
                     job.update(teaser_index=None if job.get('whole') else counts.get(key, 0) + n + 1,
                                title=titles[n] if n < len(titles) else '')
-            counts[key] = max((job['teaser_index'] for job in batch['jobs'] if not job.get('whole')),
-                              default=counts.get(key, 0))
+            counts[key] = max([job['teaser_index'] for job in batch['jobs'] if not job.get('whole')]
+                              + ([counts[key]] if render is not None and key in counts else []), default=counts.get(key, 0))
         self.remember_project(batch['stem'], batch['output'], batch.get('thumb'))     # also saves the other settings
         batches = self.home / 'batches'
         batches.mkdir(exist_ok=True)
         stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
         (batches / f'{stamp}.json').write_text(json.dumps(dict(request=self.request, batch=batch), indent=1), encoding='utf-8')
-        jobs = [dict(name=j['name'], mark_in=j['mark_in'], mark_out=j['mark_out']) for j in batch['jobs']]
+        jobs = [dict(name=j['name'], mark_in=j['mark_in'], mark_out=j['mark_out']) for j in batch['jobs']
+                if render is None or j['name'] in render]
         self.seq += 1
         target = {'timeline': batch['timeline']} if batch.get('timeline') else {}
-        write_state(self.home, self.request['id'], 'ready', seq=self.seq, action='render', preset=PRESET,
-                    output=Path(batch['output']).as_posix(), jobs=jobs, **target)
+        if jobs:
+            write_state(self.home, self.request['id'], 'ready', seq=self.seq, action='render', preset=PRESET,
+                        output=Path(batch['output']).as_posix(), jobs=jobs, **target)
+        else:
+            write_state(self.home, self.request['id'], 'cancelled')       # nothing for Resolve; only teasers to make
         self.last_update = time.time()
         self.finished_names, self.render_over, self.render_problem, self.teasers_made = set(), False, '', 0
+        self.render_over_at = self.last_growth = 0.0
+        self.queued_note = ''
         self.resolve_states, self.resolve_restarts = '', 0
         threading.Thread(target=self.make_teasers, args=(batch,), daemon=True).start()
+        if not jobs:
+            self.finished_names.update(j['name'] for j in batch['jobs'])
+            self.end_render()
+            return
         log(self.home, f"render requested: {', '.join(j['name'] for j in jobs)} from "
             f"{batch.get('timeline') or self.request['timeline']['name']} -> {batch['output']}")
         self.show('Rendering your clips', f'Queuing {len(jobs)} clips in Resolve…')
@@ -409,7 +489,9 @@ class Worker:
                     continue
                 self.events.put(('teaser', job['name']))
                 try:
-                    warning = finish_clip(batch, job)
+                    warning = finish_clip(batch, job, self.cancel)
+                except Cancelled:
+                    break
                 except Exception as error:      # one bad clip must not stop the teasers of the rest
                     warning = f"{job['name']}: {error}"
                     log(self.home, f'teaser failed: {warning}')
@@ -421,18 +503,19 @@ class Worker:
         self.events.put(('finished', warnings))
 
     def wait_for_clip(self, job, full, poll=2.0, patience=180.0):
-        """Wait until a clip is ready. Once rendering is over, give up on it after `patience` seconds in which its
-        file did not grow (Resolve may still be rendering it, or never will)."""
-        stale, size = 0.0, None
+        """Wait until a clip is ready. Once rendering is over (or Resolve is gone), give up when no clip file has
+        grown for `patience` seconds, so after a crash the clips that never rendered are skipped quickly."""
+        size = None
         while not self.cancel.is_set():
             if job['name'] in self.finished_names:
                 return True
             now = full.stat().st_size if full.is_file() else None
             if now and now == size and clip_complete(full, job['frames']):
                 return True
-            stale = stale + poll if now == size else 0.0
+            if now != size:
+                self.last_growth = time.time()
             size = now
-            if self.render_over and stale >= patience:
+            if self.render_over and time.time() - max(self.last_growth, self.render_over_at) >= patience:
                 return False
             time.sleep(poll)
         return False
@@ -440,8 +523,26 @@ class Worker:
     def end_render(self, problem=''):
         """Resolve is done (or gone): finish the clips that rendered, then report."""
         self.render_over, self.render_problem, self.stage = True, problem, 'teasers'
+        self.render_over_at = time.time()
         count = len(self.batch['jobs'])
-        self.show('Making teasers', f'{self.teasers_made} of {count} teasers made…', self.teasers_made / count * 100)
+        self.show('Making teasers', f'{self.teasers_made} of {count} teasers made…{self.queued_note}',
+                  self.teasers_made / count * 100)
+
+    def resolve_restarted(self):
+        """Audio Sections was started again in Resolve while this helper was still on an earlier run. Only one
+        script runs at a time, so the earlier one is gone (Resolve crashed or was closed): let go of it so the new
+        run can open instead of waiting on a dead one."""
+        log(self.home, f'Audio Sections was started again in Resolve during "{self.stage}"; the earlier run is gone')
+        if self.stage == 'editing':
+            if self.editor:
+                self.editor.close_quietly()
+            self.editor, self.stage = None, 'idle'
+        elif self.stage == 'rendering':
+            self.queued_note = QUEUED_NOTE
+            self.end_render('Resolve was closed or crashed before every clip was rendered.')
+        elif self.stage == 'teasers':
+            self.queued_note = QUEUED_NOTE
+            self.message.set(self.message.get() + QUEUED_NOTE)
 
     def beat(self):
         # Resolve's script treats a heartbeat older than 15 s as a dead helper. Writing it from its own thread
@@ -487,7 +588,7 @@ class Worker:
                 if self.stage == 'teasers':
                     count = len(self.batch['jobs'])
                     self.progress['value'] = self.teasers_made / count * 100
-                    self.message.set(f'{self.teasers_made} of {count} teasers made…')
+                    self.message.set(f'{self.teasers_made} of {count} teasers made…{self.queued_note}')
             elif kind == 'finished':
                 if self.stage != 'teasers':
                     continue          # the worker was stopped because Resolve failed; that is already shown
@@ -495,7 +596,9 @@ class Worker:
                 log(self.home, f"done: {count} clips, teasers {', '.join(j['teaser'] for j in self.batch['jobs'])}"
                     + (f" (warnings: {' '.join(value)})" if value else ''))
                 note = ('\n\nCheck: ' + ' '.join(value) if value else '') + \
-                    (f'\n\nResolve: {self.render_problem}' if self.render_problem else '')
+                    (f'\n\nResolve: {self.render_problem}' if self.render_problem else '') + \
+                    ('\n\nRun Audio Sections again on this timeline to render the rest.'
+                     if any(w.endswith('not rendered') for w in value) else '')
                 title = 'Stopped' if self.cancel.is_set() else 'Finished with problems' if value else 'All done'
                 self.done(title, f'{count} clips and {count} teasers saved.{note}' if title == 'All done' else
                           f'{count - len(value)} of {count} clips finished.{note}', self.batch['output'])
@@ -540,8 +643,12 @@ class Worker:
             log(self.home, 'no word from Resolve for 5 minutes; finishing the clips that render')
             self.end_render('Resolve stopped responding. Check its render queue.')
         request = read_pref(self.prefs, 'AudioSectionsRequestV2')
-        if self.stage == 'idle' and request and request.get('id') != self.seen:
-            self.open_editor(request)
+        if request and request.get('id') != self.seen:
+            if self.stage not in ('idle', 'updating') and request['id'] != self.queued_request:
+                self.queued_request = request['id']
+                self.resolve_restarted()
+            if self.stage == 'idle':
+                self.open_editor(request)
 
 
 def main():

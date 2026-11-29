@@ -382,14 +382,19 @@ local function run()
     -- Wait until every job has ended. IsRenderingInProgress is not trusted to say the batch is over (it reads
     -- false mid-batch on long renders). Fallback: when no job progresses for STALL seconds, or jobs failed, stop
     -- Resolve and queue the clips that did not finish again (finished clips are kept), up to RETRIES times.
-    local STALL, RETRIES = 900, 3
+    -- Polls every POLL seconds and only asks about unfinished jobs; Fusion.prefs is written only when something
+    -- changed or every 30 s, so hours of rendering do not mean thousands of API calls and prefs saves.
+    local POLL, RETRIES = 3, 3
+    local STALL = math.floor(900 / POLL)
     local quiet, last, restarts, message = 0, -1, 0, 'Rendering ' .. #jobs .. ' clips in Resolve'
+    local done, said, said_at = {}, nil, 0
     while true do
         f:SetPrefs('Global.AudioSectionsHeartbeatV1', os.time())
         local progress, finished, open, failed, counts = 0, {}, 0, 0, {}
         for n, job_id in ipairs(jobs) do
-            local status = p:GetRenderJobStatus(job_id) or {}
+            local status = done[n] and {JobStatus = 'Complete', CompletionPercentage = 100} or p:GetRenderJobStatus(job_id) or {}
             local job_state = tostring(status.JobStatus or 'unknown')
+            done[n] = job_state == 'Complete'
             counts[job_state] = (counts[job_state] or 0) + 1
             progress = progress + (tonumber(status.CompletionPercentage) or 0)
             if job_state == 'Complete' then
@@ -405,8 +410,12 @@ local function run()
         for job_state, count in pairs(counts) do states[#states + 1] = job_state .. ' ' .. count end
         table.sort(states)
         -- The helper cuts each teaser as soon as its clip appears in 'finished'; 'states' goes to its log.
-        announce(id, 'rendering', progress / #jobs, message, {finished = finished, restarts = restarts,
-            states = table.concat(states, ', ') .. (busy and '' or ', Resolve not rendering')})
+        local summary = table.concat(states, ', ') .. (busy and '' or ', Resolve not rendering')
+        local said_now = #finished .. summary .. message
+        if said_now ~= said or os.time() - said_at >= 30 then
+            announce(id, 'rendering', progress / #jobs, message, {finished = finished, restarts = restarts, states = summary})
+            said, said_at = said_now, os.time()
+        end
         if progress ~= last then quiet, last = 0, progress else quiet = quiet + 1 end
         local stalled = open > 0 and quiet >= STALL
         if open == 0 and failed == 0 then break end
@@ -416,8 +425,7 @@ local function run()
             pcall(function() p:StopRendering() end)
             local again = {}
             for n, job_id in ipairs(jobs) do
-                local status = p:GetRenderJobStatus(job_id) or {}
-                if status.JobStatus ~= 'Complete' then
+                if not done[n] then
                     p:DeleteRenderJob(job_id)
                     jobs[n] = queue_job(state.jobs[n])
                     again[#again + 1] = jobs[n]
@@ -430,7 +438,7 @@ local function run()
         end
         local latest = load_state(id)
         if latest and latest.cancel then p:StopRendering(); error('Render stopped.', 0) end
-        bmd.wait(1)
+        bmd.wait(POLL)
     end
     for _, job_id in ipairs(jobs) do
         local status = p:GetRenderJobStatus(job_id)

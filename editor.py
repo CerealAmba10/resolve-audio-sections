@@ -658,7 +658,7 @@ class Editor:
                     c.create_line(self.x(edge), RULER + CLIP_LANE, self.x(edge), height, fill=COLORS['keep'], width=2)
 
     # ---------- mouse ----------
-    def target(self, x, y):
+    def under(self, x, y):
         if RULER <= y < RULER + CLIP_LANE:
             for i, s in enumerate(self.sections):
                 for edge in ('start', 'end'):
@@ -671,11 +671,11 @@ class Editor:
         return ('pan', None, None)
 
     def hover(self, event):
-        kind = self.target(event.x, event.y)[0]
+        kind = self.under(event.x, event.y)[0]
         self.canvas.configure(cursor={'edge': 'sb_h_double_arrow', 'threshold': 'sb_v_double_arrow'}.get(kind, 'fleur'))
 
     def press(self, event):
-        self.drag = self.target(event.x, event.y) + (event.x, list(self.view), False)
+        self.drag = self.under(event.x, event.y) + (event.x, list(self.view), False)
 
     def motion(self, event):
         if not self.drag:
