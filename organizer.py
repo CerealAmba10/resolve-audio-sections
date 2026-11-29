@@ -21,7 +21,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 import backgrounds
 import library
 
-VERSION = '1.3.0'
+VERSION = '1.3.1'
 PORT = 47833
 REPO = 'CerealAmba10/resolve-audio-sections'
 ASSET = 'DuckysClipOrganizer.exe'
@@ -345,12 +345,12 @@ class App:
                 return dict(installing=True)
             return self.release
         if path == '/api/backgrounds/setup':
-            self.cutouts.setup()  # goes online, and only when asked: one download of the worker and its model
+            self.cutouts.setup(body.get('model'))  # goes online, and only when asked: the worker and one model
             return dict(ok=True)
         if path == '/api/backgrounds/start':
             wanted = set(body.get('fps') or [])
             self.cutouts.start([(i['path'], i['out']) for i in self.images(self.known(body['folder']))
-                                if i['fp'] in wanted or (not wanted and not i['done'])])
+                                if i['fp'] in wanted or (not wanted and not i['done'])], body.get('model'))
             return dict(ok=True)
         if path == '/api/backgrounds/cancel':
             self.cutouts.cancel()
@@ -430,7 +430,7 @@ class App:
                         videos=sum(Path(n).suffix.lower() in library.VIDEO for n in names))
         if path == '/api/backgrounds':
             folder = query.get('folder', [''])[0]
-            return dict(ready=backgrounds.ready(tools_home()), job=self.cutouts.state,
+            return dict(ready={key: backgrounds.ready(self.cutouts.tools, key) for key in backgrounds.MODELS}, job=self.cutouts.state,
                         images=self.images(self.known(folder)) if folder else [])
         if path == '/api/state':
             return self.state()

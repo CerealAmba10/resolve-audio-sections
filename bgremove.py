@@ -106,28 +106,39 @@ def main():
         current = session(job['model'])
     except Exception:
         current = session(job['model'], gpu=False)
-    state = {'session': current}
+    state = {'session': current, 'cpu': None, 'redone': False}
+    on_gpu = lambda s: s.get_providers()[0] != 'CPUExecutionProvider'
+
+    def cpu():
+        state['cpu'] = state['cpu'] or session(job['model'], gpu=False)
+        return state['cpu']
 
     def run(tensor):
         s = state['session']
         name = s.get_inputs()[0].name
-        tensor = tensor.astype(np.float16 if 'float16' in s.get_inputs()[0].type else np.float32)
         try:
-            return s.run(None, {name: tensor})[-1]
+            out = s.run(None, {name: tensor})[-1]
         except Exception:
-            if s.get_providers()[0] == 'CPUExecutionProvider':
+            if not on_gpu(s):
                 raise
-            state['session'] = session(job['model'], gpu=False)  # GPU out of memory or driver trouble
+            state['session'] = s = cpu()  # GPU out of memory or driver trouble: the rest runs on the processor
             say(event='ready', gpu=False)
-            return state['session'].run(None, {name: tensor})[-1]
+            return s.run(None, {name: tensor})[-1]
+        # Some GPUs return blank or broken output for some images in half precision. A real result always
+        # varies across the picture, so a flat or non-finite one is redone on the processor.
+        if on_gpu(s) and not (np.isfinite(out).all() and out.std() > 1e-3):
+            state['redone'] = True
+            out = cpu().run(None, {name: tensor})[-1]
+        return out
 
-    say(event='ready', gpu=current.get_providers()[0] != 'CPUExecutionProvider')
+    say(event='ready', gpu=on_gpu(current))
     for source, target in job['files']:
         started = time.time()
+        state['redone'] = False
         try:
             Path(target).parent.mkdir(parents=True, exist_ok=True)
             cut(run, source, target, size)
-            say(event='done', file=source, out=target, seconds=round(time.time() - started, 2))
+            say(event='done', file=source, out=target, seconds=round(time.time() - started, 2), redone=state['redone'])
         except Exception as error:
             say(event='error', file=source, error=str(error) or type(error).__name__)
     say(event='finished')

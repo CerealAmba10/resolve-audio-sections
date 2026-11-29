@@ -10,9 +10,10 @@ import urllib.request
 from pathlib import Path
 
 REPO = 'CerealAmba10/resolve-audio-sections'
-TAG = 'organizer-bgremove-v1'  # the release holding the worker and the model; raise it when either changes
+TAG = 'organizer-bgremove-v2'  # the release holding the worker and the models; raise it when the worker changes
 WORKER = 'BackgroundRemover.exe'
-MODEL = 'birefnet-matting-fp16.onnx'  # BiRefNet matting (MIT), converted to half precision so it fits GPU memory
+# BiRefNet (MIT) variants, converted to half precision so they fit GPU memory. The first is the default.
+MODELS = {'general': 'birefnet-general-fp16.onnx', 'soft': 'birefnet-matting-fp16.onnx', 'people': 'birefnet-portrait-fp16.onnx'}
 IMAGES = {'.jpg', '.jpeg', '.png', '.webp'}
 
 
@@ -28,29 +29,31 @@ def command(tools):
     return None
 
 
-def model(tools):
-    return Path(tools) / 'tools' / MODEL
+def model(tools, key):
+    if key not in MODELS:
+        raise ValueError('Pick a method.')
+    return Path(tools) / 'tools' / MODELS[key]
 
 
 def current(tools):
-    """Whether the downloaded worker and model are the ones this version of the app expects."""
+    """Whether the downloaded worker is the one this version of the app expects."""
     marker = Path(tools) / 'tools' / 'bgremove.tag'
     return not getattr(sys, 'frozen', False) or (marker.is_file() and marker.read_text().strip() == TAG)
 
 
-def ready(tools):
-    return bool(command(tools)) and model(tools).is_file() and current(tools)
+def ready(tools, key):
+    return bool(command(tools)) and model(tools, key).is_file() and current(tools)
 
 
-def download(tools, progress):
-    """Fetch whichever of the worker and the model is missing, each checked against GitHub's SHA-256."""
+def download(tools, key, progress):
+    """Fetch the worker (if missing or out of date) and this model (if missing), each checked against GitHub's SHA-256."""
     target = Path(tools) / 'tools'
     target.mkdir(parents=True, exist_ok=True)
     request = urllib.request.Request(f'https://api.github.com/repos/{REPO}/releases/tags/{TAG}',
                                      headers={'Accept': 'application/vnd.github+json', 'User-Agent': 'ClipOrganizer'})
     with urllib.request.urlopen(request, timeout=15) as response:
         assets = {a['name']: a for a in json.load(response).get('assets', [])}
-    wanted = [n for n in (WORKER, MODEL) if not (target / n).is_file() or not current(tools)]
+    wanted = [WORKER] * (not (target / WORKER).is_file() or not current(tools)) + [MODELS[key]] * (not model(tools, key).is_file())
     if any(n not in assets or not (assets[n].get('digest') or '').startswith('sha256:') for n in wanted):
         raise ValueError('The background remover download is missing or has no checksum.')
     total, done = sum(assets[n]['size'] for n in wanted), 0
@@ -82,31 +85,31 @@ class Jobs:
     def busy(self):
         return self.state['status'] in ('downloading', 'running')
 
-    def setup(self):
-        if self.busy() or ready(self.tools):
+    def setup(self, key):
+        if self.busy() or ready(self.tools, key):
             return
         self.state = dict(status='downloading', items=[], gpu=None, message='', progress=0)
 
         def run():
             try:
-                download(self.tools, lambda done, total: self.state.update(progress=done / total))
+                download(self.tools, key, lambda done, total: self.state.update(progress=done / total))
                 self.state.update(status='idle')
             except (OSError, ValueError) as error:
                 self.state.update(status='error', message=str(error) if isinstance(error, ValueError)
                                   else "Couldn't download the background remover. Check the internet connection and try again.")
         threading.Thread(target=run, daemon=True).start()
 
-    def start(self, pairs):
+    def start(self, pairs, key):
         """pairs: [(image path, png path)]."""
         if self.busy():
             raise ValueError('A batch is already running.')
-        if not ready(self.tools):
+        if not ready(self.tools, key):
             raise ValueError('Download the background remover first.')
         if not pairs:
             raise ValueError('Nothing to do: every image here already has its background removed.')
         items = {str(source): dict(file=str(source), out=str(target), status='queued') for source, target in pairs}
         self.state = dict(status='running', items=list(items.values()), gpu=None, message='', progress=0)
-        job = json.dumps(dict(model=str(model(self.tools)), files=[[str(s), str(t)] for s, t in pairs]))
+        job = json.dumps(dict(model=str(model(self.tools, key)), files=[[str(s), str(t)] for s, t in pairs]))
         # A packaged worker started from the packaged app must unpack its own files, not reuse this app's.
         self.process = subprocess.Popen(command(self.tools), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.DEVNULL, text=True, encoding='utf-8',
@@ -125,7 +128,8 @@ class Jobs:
                 if event['event'] == 'ready':
                     state['gpu'] = event['gpu']
                 elif event['event'] in ('done', 'error'):
-                    items[event['file']].update(status=event['event'], error=event.get('error'), seconds=event.get('seconds'))
+                    items[event['file']].update(status=event['event'], error=event.get('error'), seconds=event.get('seconds'),
+                                                redone=event.get('redone'))
                     state['progress'] = sum(i['status'] != 'queued' for i in items.values()) / len(items)
             code = process.wait()
             process.stdout.close()

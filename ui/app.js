@@ -431,11 +431,17 @@ async function refreshRotation(force = false) {
 }
 
 /* Backgrounds */
-const bg = {images: [], job: {status: 'idle', items: []}, ready: false, picked: new Set(), timer: null};
+const bg = {images: [], job: {status: 'idle', items: []}, ready: {}, picked: new Set(), timer: null};
+const BG_HINTS = {general: 'Standard is the steadiest at telling the subject from the scenery.',
+  people: 'People keeps only the person, and drops props and things they hold or wear that stick out.',
+  soft: 'Soft edges keeps the finest hair and fur, but leaves in scenery more often.'};
+const bgModel = () => $('bg-model').value;
+const bgReady = () => !!bg.ready[bgModel()];
 const bgBusy = () => ['running', 'downloading'].includes(bg.job.status);
 
 async function loadBackgrounds() {
   clearTimeout(bg.timer);
+  $('bg-model').value = localStorage.getItem('bg-model') || 'general';
   const was = bg.job.status;
   Object.assign(bg, await api(`/api/backgrounds?folder=${encodeURIComponent(state.folder)}`));
   bg.picked = new Set([...bg.picked].filter(fp => bg.images.some(i => i.fp === fp)));
@@ -447,7 +453,9 @@ async function loadBackgrounds() {
 function renderBackgrounds() {
   const job = bg.job, working = Object.fromEntries(job.items.map(i => [i.file, i]));
   const next = job.status === 'running' && job.items.find(i => i.status === 'queued');
-  $('bg-setup').hidden = bg.ready;
+  $('bg-setup').hidden = bgReady();
+  $('bg-model').disabled = bgBusy();
+  $('bg-model-hint').textContent = BG_HINTS[bgModel()];
   $('bg-download').disabled = job.status === 'downloading';
   $('bg-download').textContent = job.status === 'downloading' ? `Downloading ${Math.round(job.progress * 100)}%` : 'Download';
   const done = bg.images.filter(i => i.done).length;
@@ -459,7 +467,9 @@ function renderBackgrounds() {
   $('bg-list').replaceChildren(...bg.images.map(i => {
     const item = working[i.path], name = i.name.split('/').pop();
     const status = item?.status === 'error' ? `Failed: ${item.error}` : item === next ? 'Working…'
-      : item?.status === 'queued' && job.status === 'running' ? 'Queued' : i.done ? 'Background removed' : 'Not done';
+      : item?.status === 'queued' && job.status === 'running' ? 'Queued'
+      : item?.redone ? 'Background removed (the graphics card gave a blank result, so this one was redone on the processor)'
+      : i.done ? 'Background removed' : 'Not done';
     return el('li', {},
       el('input', {type: 'checkbox', 'aria-label': `Select ${name}`, checked: bg.picked.has(i.fp), disabled: bgBusy(),
         onchange: e => { e.target.checked ? bg.picked.add(i.fp) : bg.picked.delete(i.fp); bgFooter(); }}),
@@ -478,7 +488,7 @@ function bgFooter() {
   $('bg-all').checked = bg.images.length > 0 && bg.picked.size === bg.images.length;
   $('bg-all').disabled = !bg.images.length || bgBusy();
   $('bg-cancel').hidden = bg.job.status !== 'running';
-  $('bg-start').disabled = !bg.ready || bgBusy() || !todo;
+  $('bg-start').disabled = !bgReady() || bgBusy() || !todo;
   $('bg-start').textContent = bg.picked.size ? `Remove ${todo} background${todo === 1 ? '' : 's'}`
     : todo ? `Remove ${todo} remaining` : 'Remove backgrounds';
 }
@@ -774,9 +784,10 @@ $('manual-all').onchange = () => {
 $('manual-mark').onclick = run(() => markUploaded([...manual.picked]));
 $('manual-refresh').onclick = run(() => refreshRotation());
 $('manual-force').onclick = run(() => refreshRotation(true));
-$('bg-download').onclick = run(async () => { await api('/api/backgrounds/setup', {}); await loadBackgrounds(); });
+$('bg-download').onclick = run(async () => { await api('/api/backgrounds/setup', {model: bgModel()}); await loadBackgrounds(); });
+$('bg-model').onchange = () => { localStorage.setItem('bg-model', bgModel()); renderBackgrounds(); };
 $('bg-start').onclick = run(async () => {
-  await api('/api/backgrounds/start', {folder: state.folder, fps: [...bg.picked]});
+  await api('/api/backgrounds/start', {folder: state.folder, fps: [...bg.picked], model: bgModel()});
   bg.picked.clear();
   await loadBackgrounds();
 });

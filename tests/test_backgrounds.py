@@ -38,7 +38,7 @@ class BackgroundTests(unittest.TestCase):
         worker = root / 'worker.py'
         worker.write_text(FAKE_WORKER)
         (root / 'tools').mkdir()
-        (root / 'tools' / backgrounds.MODEL).write_bytes(b'model')
+        (root / 'tools' / backgrounds.MODELS['general']).write_bytes(b'model')
         self.app.cutouts = backgrounds.Jobs(root)
         self.patch = mock.patch.object(backgrounds, 'command', lambda tools: [sys.executable, str(worker)])
         self.patch.start()
@@ -58,7 +58,7 @@ class BackgroundTests(unittest.TestCase):
     def test_batch_cuts_images_into_a_folder_the_library_ignores(self):
         images = self.app.images(self.path)
         self.assertEqual([i['name'] for i in images], ['a.jpg', 'broken.webp', 'sub/b.PNG'])  # no videos
-        self.app.post('/api/backgrounds/start', {'folder': self.path}, None)
+        self.app.post('/api/backgrounds/start', {'folder': self.path, 'model': 'general'}, None)
         self.wait()
         job = self.app.cutouts.state
         self.assertEqual((job['status'], job['gpu']), ('done', True))
@@ -68,13 +68,20 @@ class BackgroundTests(unittest.TestCase):
         self.assertEqual([i['done'] for i in self.app.images(self.path)], [True, False, True])
         self.assertEqual(library.scan(self.app.db, self.folder), 4)  # cutouts aren't new library files
         with self.assertRaises(ValueError):  # only the broken one is left, and choosing nothing new means nothing to do
-            self.app.cutouts.start([])
+            self.app.cutouts.start([], 'general')
 
     def test_only_the_chosen_images_run(self):
         fp = next(i['fp'] for i in self.app.images(self.path) if i['name'] == 'a.jpg')
-        self.app.post('/api/backgrounds/start', {'folder': self.path, 'fps': [fp]}, None)
+        self.app.post('/api/backgrounds/start', {'folder': self.path, 'fps': [fp], 'model': 'general'}, None)
         self.wait()
         self.assertEqual([Path(i['file']).name for i in self.app.cutouts.state['items']], ['a.jpg'])
+
+    def test_each_method_needs_its_own_model(self):
+        ready = self.app.get('/api/backgrounds', {'folder': [self.path]})['ready']
+        self.assertEqual(ready, {'general': True, 'soft': False, 'people': False})
+        for model in ('soft', 'nonsense', None):  # not downloaded, or not a method at all
+            with self.assertRaises(ValueError):
+                self.app.post('/api/backgrounds/start', {'folder': self.path, 'model': model}, None)
 
 
 if __name__ == '__main__':

@@ -171,15 +171,22 @@
 
     <section class="view" id="view-backgrounds" hidden>
       <div class="banner" id="bg-setup" hidden>
-        <span id="bg-setup-text">Removing backgrounds needs a one-time download (about 550 MB, checksum-verified).
+        <span id="bg-setup-text">This method needs a one-time download (about 500 MB, checksum-verified).
           After that it runs on this computer's graphics card, with nothing sent anywhere.</span>
         <button class="ghost" id="bg-download">Download</button>
       </div>
       <div class="toolbar">
+        <label class="field inline"><span>Method</span><select id="bg-model">
+          <option value="general">Standard</option>
+          <option value="people">People</option>
+          <option value="soft">Soft edges</option>
+        </select></label>
         <span class="summary bg-status" id="bg-status"></span>
       </div>
-      <p class="hint">Cuts the subject out of every image in this folder, hair and soft edges included, and saves each as
-        a transparent PNG in <b>No background</b>. Originals are never changed, and the cutouts stay out of the library.</p>
+      <p class="hint">Cuts the subject out of every image in this folder and saves each as a transparent PNG in
+        <b>No background</b>. Originals are never changed, and the cutouts stay out of the library. If a cutout comes out
+        wrong (scenery left in, part of the subject missing), tick it, pick another method and run it again.
+        <span id="bg-model-hint"></span></p>
       <ol class="batch-list manual-list" id="bg-list"></ol>
       <p class="empty" id="bg-empty" hidden>No images in this folder (.jpg, .png or .webp).</p>
       <div class="actions sticky">
