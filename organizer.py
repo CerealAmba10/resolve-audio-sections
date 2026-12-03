@@ -21,7 +21,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 import backgrounds
 import library
 
-VERSION = '1.4.0'
+VERSION = '1.5.0'
 PORT = 47833
 REPO = 'CerealAmba10/resolve-audio-sections'
 ASSET = 'DuckysClipOrganizer.exe'
@@ -332,6 +332,12 @@ class App:
                 raise ValueError('Nothing in this month’s pool yet.')
             os.startfile(target)
             return dict(path=str(target))
+        if path == '/api/labels':
+            library.save_label(self.db, body.get('name'), body.get('percent'), body.get('solo'))
+            return dict(ok=True)
+        if path == '/api/labels/remove':
+            library.remove_label(self.db, int(body['id']))
+            return dict(ok=True)
         if path in ('/api/rotation/reveal', '/api/rotation/drag'):
             files = library.entry_files(self.db, int(body['id']), datetime.now())
             files = [f for f, part in zip(files, ('clip', 'teaser')) if body.get('part') in (None, part)]
@@ -483,8 +489,10 @@ class App:
             platform = self.site(query.get('platform', [''])[0])
             items = library.rotation(self.db, folder, platform, now, pool_size(query.get('size', [''])[0]))
             paired, fresh = library.rotation_stock(self.db, folder, platform)
+            ready = library.candidates(self.db, folder, platform)[0]
+            labels = [dict(rule, available=len(ready[rule['id']])) for rule in library.labels(self.db)]
             names = [r['name'] for r in self.db.execute('SELECT name FROM clips WHERE folder=? AND missing=0', (folder,))]
-            return dict(month=now.strftime('%B %Y'), items=items, files=len(names), paired=paired, fresh=fresh,
+            return dict(month=now.strftime('%B %Y'), items=items, files=len(names), paired=paired, fresh=fresh, labels=labels,
                         videos=sum(Path(n).suffix.lower() in library.VIDEO for n in names))
         if path == '/api/backgrounds':
             folder = query.get('folder', [''])[0]

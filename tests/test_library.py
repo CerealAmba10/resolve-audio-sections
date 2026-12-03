@@ -288,6 +288,42 @@ class FolderTests(unittest.TestCase):
         library.refresh_rotation(self.db, folder, 'Instagram', december, force=True)  # repeats only when asked for
         self.assertEqual(len(library.rotation(self.db, folder, 'Instagram', december)), 30)
 
+    def test_labels_take_their_share_of_the_pool(self):
+        names = [f'NSFW {n}{t}.mp4' for n in range(30) for t in ('', 'T')]  # 30 clips with teasers
+        names += [f'SFW {n}.mp4' for n in range(10)] + ['sfw12.mp4', 'Beach SFW.mov']  # 12 SFW, none with a teaser
+        names += [f'Promo {n}{t}.mp4' for n in range(2) for t in ('', ' teaser')]
+        self.fill(names)
+        library.scan(self.db, self.folder)
+        folder = str(self.folder.resolve())
+        rules = [dict(name='SFW')]
+        self.assertEqual([bool(library.label_of(n, rules)) for n in ('SFW 1.mp4', 'sfw12T.mp4', 'Beach_SFW.mov', 'NSFW 1.mp4', 'sfwork.mp4')],
+                         [True, True, True, False, False])  # its own word: never the SFW inside NSFW
+
+        library.save_label(self.db, 'SFW', 20)
+        pool = library.rotation(self.db, folder, 'Instagram', NOW, size=20)
+        self.assertEqual((len(pool), [p for p in pool if p['label']]), (20, []))  # SFW has no teasers, so none qualify yet
+        library.save_label(self.db, 'sfw', 20, solo=True)  # same label, now allowed without a teaser
+        self.assertEqual([(r['name'], r['solo']) for r in library.labels(self.db)], [('sfw', 1)])
+        library.refresh_rotation(self.db, folder, 'Instagram', NOW, size=20)
+        pool = library.rotation(self.db, folder, 'Instagram', NOW)
+        sfw = [p for p in pool if p['label']]
+        self.assertEqual((len(pool), len(sfw)), (20, 4))  # 20% of 20
+        self.assertTrue(all('sfw' in p['name'].lower() and 'nsfw' not in p['name'].lower() and not p['teaser'] for p in sfw))
+        self.assertTrue(all(p['teaser'] for p in pool if not p['label']))  # everything else still needs its teaser
+
+        library.save_label(self.db, 'Promo', 50)  # only 2 exist: the shortfall goes to clips with no label
+        library.refresh_rotation(self.db, folder, 'Instagram', NOW, size=20)
+        pool = library.rotation(self.db, folder, 'Instagram', NOW)
+        self.assertEqual((len(pool), sorted(p['label'] or '' for p in pool).count('Promo'), sum(p['label'] == 'sfw' for p in pool)), (20, 2, 4))
+        with self.assertRaises(ValueError):
+            library.save_label(self.db, 'Other', 31)  # 20 + 50 + 31 is more than the whole pool
+        with self.assertRaises(ValueError):
+            library.save_label(self.db, '  ', 10)
+        library.remove_label(self.db, next(r['id'] for r in library.labels(self.db) if r['name'] == 'sfw'))
+        library.refresh_rotation(self.db, folder, 'Instagram', NOW, size=40)
+        self.assertEqual(sum('sfw' in p['name'].lower() and 'nsfw' not in p['name'].lower()
+                             for p in library.rotation(self.db, folder, 'Instagram', NOW)), 0)  # back to needing a teaser
+
     def test_rotation_folder_holds_the_months_pool(self):
         self.fill(['Gym.mp4', 'Gym teaser.mp4', 'IRL.mp4', 'IRL teaser.mp4', 'Solo.mp4'])
         (self.folder / 'sub').mkdir()

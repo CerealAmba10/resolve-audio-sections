@@ -361,7 +361,7 @@ async function createBatch() {
 
 /* Manual uploads */
 const MANUAL_SITES = [...PLATFORMS, 'Instagram', 'TikTok', 'Reddit'];
-const manual = {items: [], month: '', show: '', picked: new Set()};
+const manual = {items: [], labels: [], month: '', show: '', picked: new Set()};
 const manualSite = () => $('manual-site').value;
 const manualSize = () => Math.max(1, Math.min(+$('manual-size').value || 30, 500));
 const baseName = name => name.split('/').pop();
@@ -388,7 +388,20 @@ async function loadManual() {
   renderManual();
 }
 
+function renderLabels() {
+  const left = 100 - manual.labels.reduce((sum, l) => sum + l.percent, 0);
+  $('label-list').replaceChildren(...manual.labels.map(l => el('li', {},
+    el('span', {class: 'tag'}, l.name),
+    el('span', {}, `${l.percent}% of the picks`),
+    el('span', {class: 'muted'}, l.solo ? 'teaser not needed' : 'needs a teaser'),
+    el('span', {class: 'muted'}, `${l.available} ready in this folder`),
+    el('button', {class: 'ghost small', 'aria-label': `Remove the ${l.name} label`,
+      onclick: run(async () => { await api('/api/labels/remove', {id: l.id}); await loadManual(); })}, 'Remove'))),
+    ...(manual.labels.length ? [el('li', {class: 'muted'}, el('span'), el('span', {}, `${left}% of the picks`), el('span', {}, 'clips with no label'))] : []));
+}
+
 function renderManual() {
+  renderLabels();
   const done = manual.items.filter(i => i.uploaded).length;
   const source = manual.items.at(-1)?.folder;
   $('manual-summary').textContent = `${manual.month}${source ? ` · from ${source.split(/[\\/]/).pop()}` : ''}` +
@@ -407,10 +420,10 @@ function renderManual() {
         el('div', {class: 'clip-name part', draggable: 'true', title: 'Drag just the clip', ondragstart: dragFiles(i.id, 'clip')}, name),
         i.teaser ? el('div', {class: 'small part', draggable: 'true', title: 'Drag just the teaser', ondragstart: dragFiles(i.id, 'teaser')},
                       baseName(i.teaser))
-                 : el('div', {class: 'small failed'}, 'No teaser'),
+                 : el('div', {class: `small ${i.label ? 'muted' : 'failed'}`}, 'No teaser'),
         i.uploaded ? el('div', {class: 'tags'}, el('span', {class: 'tag'}, manualSite()), el('span', {class: 'tag'}, month))
-          : el('div', {class: 'muted small'}, i.missing ? 'File missing'
-              : `Queued · in the upload folder as ${i.number}${i.teaser ? ` and ${i.number}T` : ''}`)),
+          : el('div', {class: 'muted small'}, i.label ? el('span', {class: 'tag'}, i.label) : null, i.missing ? ' File missing'
+              : ` Queued · in the upload folder as ${i.number}${i.teaser ? ` and ${i.number}T` : ''}`)),
       el('button', {class: 'ghost small', onclick: run(() => api('/api/rotation/reveal', {id: i.id}))}, 'Show files'),
       i.uploaded
         ? el('button', {class: 'ghost small', onclick: run(async () => { await api('/api/rotation/undo', {id: i.id}); await loadManual(); })}, 'Undo')
@@ -810,6 +823,14 @@ $('manual-all').onchange = () => {
 $('manual-mark').onclick = run(() => markUploaded([...manual.picked]));
 // Files dropped back on the app (a drag that ends here) must not make the window open them.
 for (const type of ['dragover', 'drop']) window.addEventListener(type, e => e.preventDefault());
+$('label-form').onsubmit = run(async e => {
+  e.preventDefault();
+  await api('/api/labels', {name: $('label-name').value, percent: $('label-percent').value, solo: $('label-solo').checked});
+  $('label-name').value = '';
+  $('label-solo').checked = false;
+  await loadManual();
+  toast('Label saved. It applies from the next New rotation.');
+});
 $('manual-refresh').onclick = run(() => refreshRotation());
 $('manual-force').onclick = run(() => refreshRotation(true));
 $('bg-download').onclick = run(async () => { await api('/api/backgrounds/setup', {model: bgModel()}); await loadBackgrounds(); });

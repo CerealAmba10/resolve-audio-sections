@@ -47,6 +47,9 @@ def connect(home=DATA):
         -- Manual uploads: a monthly pool of random clips per folder and site; post is set once it's uploaded.
         CREATE TABLE IF NOT EXISTS rotation(id INTEGER PRIMARY KEY, folder TEXT, platform TEXT, month TEXT, fp TEXT,
             post INTEGER);
+        -- Words in file names ("SFW") that mark a kind of clip: each gets a share of the monthly pool.
+        CREATE TABLE IF NOT EXISTS labels(id INTEGER PRIMARY KEY, name TEXT UNIQUE COLLATE NOCASE, percent INTEGER,
+            solo INTEGER DEFAULT 0);
     """)
     if 'url' not in {r['name'] for r in db.execute('PRAGMA table_info(site_posts)')}:
         db.execute('ALTER TABLE site_posts ADD COLUMN url TEXT')
@@ -56,6 +59,8 @@ def connect(home=DATA):
         db.execute('ALTER TABLE clips ADD COLUMN parent TEXT')  # a teaser's main clip
     if 'number' not in {r['name'] for r in db.execute('PRAGMA table_info(rotation)')}:
         db.execute('ALTER TABLE rotation ADD COLUMN number INTEGER')  # the entry's shuffled place in the upload folder
+    if 'label' not in {r['name'] for r in db.execute('PRAGMA table_info(rotation)')}:
+        db.execute('ALTER TABLE rotation ADD COLUMN label TEXT')  # the label it was picked under, if any
     if 'moved' not in {r['name'] for r in db.execute('PRAGMA table_info(batches)')}:
         db.execute('ALTER TABLE batches ADD COLUMN moved INTEGER DEFAULT 0')  # moved, not copied: still library files
     return db
@@ -468,24 +473,84 @@ def record_post(db, platform, name=None, fp=None, at=None, source='manual'):
 VIDEO = {'.mp4', '.mov', '.mkv', '.webm', '.m4v', '.avi'}
 
 
-def fill_rotation(db, folder, platform, month, size, rng=random, force=False):
-    """Add `size` random videos from `folder` to a site's month pool: only clips that have a teaser and have never
-    been posted on this site, in any month, and nothing already in the pool. With force, clips already posted
-    there and files without a teaser can fill what's left."""
-    taken = {r['fp'] for r in db.execute('SELECT fp FROM rotation WHERE platform=? AND month=?', (platform, month))}
+def labels(db):
+    return [dict(r) for r in db.execute('SELECT * FROM labels ORDER BY id')]
+
+
+def save_label(db, name, percent, solo=False):
+    """Add a label, or change the one with this name. Shares can't add up to more than the whole pool."""
+    name = ' '.join(str(name or '').split())
+    if not name or len(name) > 40:
+        raise ValueError('Type the word to look for in file names (up to 40 characters).')
+    try:
+        percent = int(percent)
+    except (TypeError, ValueError):
+        percent = -1
+    if not 0 <= percent <= 100:
+        raise ValueError('The share is a whole number from 0 to 100.')
+    others = sum(r['percent'] for r in labels(db) if r['name'].lower() != name.lower())
+    if others + percent > 100:
+        raise ValueError(f'The other labels already take {others}%, so this one can be {100 - others}% at most.')
+    db.execute("""INSERT INTO labels(name, percent, solo) VALUES(?, ?, ?)
+        ON CONFLICT(name) DO UPDATE SET name=excluded.name, percent=excluded.percent, solo=excluded.solo""",
+               (name, percent, int(bool(solo))))
+    db.commit()
+
+
+def remove_label(db, label):
+    db.execute('DELETE FROM labels WHERE id=?', (label,))
+    db.commit()
+
+
+def label_of(name, rules):
+    """The first label whose word is in the file's name. It has to stand as its own word: "SFW" is in "SFW 12" and
+    "sfw12T", not in "NSFW 12"."""
+    stem = Path(name).stem
+    for rule in rules:
+        if re.search(rf"(?<![a-z]){re.escape(rule['name'])}(?![a-z])", stem, re.I):
+            return rule
+    return None
+
+
+def candidates(db, folder, platform, taken=()):
+    """What a new pool can pick from in `folder` for a site, shuffled later by the caller: ({label id: [fp]},
+    [fp without a label], [(not a posted clip with a teaser, fp) for everything else]). A clip counts if it's a video never posted on this site, in
+    any month, and has a teaser; a label marked solo lets its clips in without one."""
+    rules = labels(db)
     posted = {r['fp'] for r in db.execute('SELECT fp FROM posts WHERE platform=?', (platform,))}
     rows = [r for r in db.execute('SELECT fp, name, parent FROM clips WHERE folder=? AND missing=0 ORDER BY name', (folder,))
             if r['fp'] not in taken]
     paired = {r['parent'] for r in rows if r['parent']}
-    video = lambda r: Path(r['name']).suffix.lower() in VIDEO and r['fp'] in paired
-    groups = [[r['fp'] for r in rows if video(r) and r['fp'] not in posted]]
+    labelled, plain, rest = {rule['id']: [] for rule in rules}, [], []
+    for r in rows:
+        if r['parent']:
+            continue  # a teaser travels with its clip
+        rule = label_of(r['name'], rules)
+        video = Path(r['name']).suffix.lower() in VIDEO
+        if video and r['fp'] not in posted and (r['fp'] in paired or (rule and rule['solo'])):
+            (labelled[rule['id']] if rule else plain).append(r['fp'])
+        else:
+            rest.append((not (video and r['fp'] in paired), r['fp']))  # for force: posted clips with teasers first
+    return labelled, plain, rest
+
+
+def fill_rotation(db, folder, platform, month, size, rng=random, force=False):
+    """Add `size` random videos from `folder` to a site's month pool (see candidates). Each label gets its share
+    of them; clips without a label fill the rest, and make up for a label that runs short. With force, clips
+    already posted there and files without a teaser can fill what's still left."""
+    taken = {r['fp'] for r in db.execute('SELECT fp FROM rotation WHERE platform=? AND month=?', (platform, month))}
+    labelled, plain, rest = candidates(db, folder, platform, taken)
+    chosen = []
+    for rule in labels(db):
+        rng.shuffle(labelled[rule['id']])
+        chosen += [(fp, rule['name']) for fp in labelled[rule['id']][:round(size * rule['percent'] / 100)]]
+    rng.shuffle(plain)
+    chosen += [(fp, None) for fp in plain]
     if force:
-        groups += [[r['fp'] for r in rows if video(r) and r['fp'] in posted],
-                   [r['fp'] for r in rows if not video(r) and r['parent'] is None]]
-    for group in groups:
-        rng.shuffle(group)
-    db.executemany('INSERT INTO rotation(folder, platform, month, fp) VALUES(?, ?, ?, ?)',
-                   [(folder, platform, month, fp) for fp in sum(groups, [])[:size]])
+        rng.shuffle(rest)
+        chosen += [(fp, None) for _, fp in sorted(rest, key=lambda x: x[0])]
+    db.executemany('INSERT INTO rotation(folder, platform, month, fp, label) VALUES(?, ?, ?, ?, ?)',
+                   [(folder, platform, month, fp, label) for fp, label in chosen[:size]])
     number_rotation(db, platform, month, rng)
 
 
@@ -514,7 +579,7 @@ def rotation(db, folder, platform, now, size=30, rng=random):
     folder is open: the first time it's opened in a new month, it's picked from `folder`."""
     month = now.strftime('%Y-%m')
     number_rotation(db, platform, month, rng)  # pools made before entries had numbers
-    pool = lambda: [dict(r) for r in db.execute("""SELECT r.id, r.fp, r.folder, r.number, c.name, c.missing, p.at uploaded,
+    pool = lambda: [dict(r) for r in db.execute("""SELECT r.id, r.fp, r.folder, r.number, r.label, c.name, c.missing, p.at uploaded,
         (SELECT t.name FROM clips t WHERE t.parent=r.fp AND t.missing=0 ORDER BY t.name LIMIT 1) teaser
         FROM rotation r JOIN clips c ON c.fp=r.fp LEFT JOIN posts p ON p.id=r.post
         WHERE r.platform=? AND r.month=? ORDER BY r.id""", (platform, month))]
