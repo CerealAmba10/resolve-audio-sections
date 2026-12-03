@@ -426,24 +426,28 @@ class Editor:
         self.still_button.state(['disabled'])
         self.status.set(f'Looking at the video of {len(clips)} clips…')
 
+        def still(start, end, shares=(0.1, 0.3, 0.5, 0.7, 0.9)):
+            frames = []
+            for share in shares:
+                place = self.source_at(start + (end - start) * share)
+                try:
+                    frames.append(place and tiny_frame(*place))
+                except Exception:
+                    frames.append(None)
+            return all(frames) and max(sum(abs(a - b) for a, b in zip(frames[0], other)) / 576
+                                       for other in frames[1:]) < STILL_DIFFERENCE
+
         def work():
-            found = []
-            for i, start, end in clips:
-                frames = []
-                for share in (0.1, 0.3, 0.5, 0.7, 0.9):
-                    place = self.source_at(start + (end - start) * share)
-                    try:
-                        frames.append(place and tiny_frame(*place))
-                    except Exception:
-                        frames.append(None)
-                if all(frames) and max(sum(abs(a - b) for a, b in zip(frames[0], other)) / 576 for other in frames[1:]) < STILL_DIFFERENCE:
-                    found.append(i)
-            self.still_found = (found, [(i, s, e) for i, s, e in clips])
+            found = [i for i, start, end in clips if still(start, end)]
+            # The whole-timeline clip is checked on its own, more finely: it also covers what lies between the clips.
+            whole = still(0.0, self.duration, tuple(n / 20 for n in range(1, 20)))
+            self.still_found = (found, [(i, s, e) for i, s, e in clips], whole)
         threading.Thread(target=work, daemon=True).start()
 
     def show_still_clips(self):
-        found, clips = self.still_found
+        found, clips, whole = self.still_found
         self.still_found = None
+        self.whole_section.update(thumb_all=whole, thumb_auto=whole)
         self.still_button.state(['!disabled'])
         same = [(i, s['start'], s['end']) for i, s in enumerate(self.sections) if s['use'] and s['keep']] == clips
         action, self.after_still = self.after_still, None
@@ -712,7 +716,8 @@ class Editor:
         total = sum(s['end'] - s['start'] for s in chosen)
         plural = '' if len(chosen) == 1 else 's'
         self.whole_teaser_box.state(['!disabled'] if self.whole.get() else ['disabled'])
-        whole = f' Plus "{self.stem.get().strip()} full"{" (+ fullT)" if self.whole_teaser.get() else ""}, the whole ' \
+        swapped = ' shown as its thumbnail (still video),' if self.whole_section.get('thumb_all') and self.thumb_settings() else ','
+        whole = f' Plus "{self.stem.get().strip()} full"{" (+ fullT)" if self.whole_teaser.get() else ""}{swapped} the whole ' \
             'timeline.' if self.whole.get() else ''
         self.summary.set(f'{len(chosen)} clip{plural} + {len(chosen)} teaser{plural} · {clock(total)} total.{whole} '
                          f'Double-click a row to skip or include it.' if self.sections else 'No sound found on the primary tracks yet.')
@@ -949,7 +954,9 @@ class Editor:
             base = self.target['start'] if self.target else self.timeline['start']
             jobs.append(dict(name=name, teaser=name + 'T', mark_in=base + first, mark_out=base + last, whole=True,
                              skip_teaser=not with_teaser,
-                             frames=last - first + 1, first=first, last=last, thumb_seconds=self.thumb_default(),
+                             frames=last - first + 1, first=first, last=last,
+                             thumb_all='auto' if self.whole_section.get('thumb_all') else False,
+                             thumb_seconds=self.duration + 1.0 if self.whole_section.get('thumb_all') else self.thumb_default(),
                              teaser_frames=min(teaser_frames, last - first + 1), start=0.0, end=self.duration))
             sections.append(self.whole_section)
         if not jobs:

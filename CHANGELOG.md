@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.32
+
+- The whole-timeline clip is checked for still video too: when the entire timeline is only a still card, the
+  full clip (and its teaser) shows the thumbnail from start to end, and the summary and final window say so.
+
 ## 1.31
 
 - Queue several timelines of one project: set a timeline up as usual and click Add to queue instead of Render,
