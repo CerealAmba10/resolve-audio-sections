@@ -11,7 +11,7 @@ from tkinter import colorchooser, filedialog, ttk
 from PIL import Image, ImageTk
 
 import theme
-from thumbnail import compose, for_job, layout_with, load_titles, mirrored
+from thumbnail import compose, deal_titles, for_job, layout_with, load_titles, mirrored, vivid_color
 
 TILE_W, TILE_H = 224, 126
 VIEW_W, VIEW_H = 864, 486
@@ -38,7 +38,7 @@ class ThumbnailReview:
 
         self.win = tk.Toplevel(master)
         self.win.title('Review thumbnails')
-        self.win.geometry(f'{TILE_W + VIEW_W + 330}x{VIEW_H + 350}')
+        self.win.geometry(f'{TILE_W + VIEW_W + 330}x{VIEW_H + 395}')
         self.win.protocol('WM_DELETE_WINDOW', self.back)
         self.win.lift()
         self.win.focus_force()
@@ -65,7 +65,7 @@ class ThumbnailReview:
             picture.pack()
             caption = ttk.Label(cell)
             caption.pack(anchor='w')
-            picture.bind('<Button-1>', lambda e, n=n: self.select(n))
+            picture.bind('<Button-1>', lambda e, n=n: self.select(n, e))
             picture.bind('<MouseWheel>', lambda e: self.list.yview_scroll(-1 if e.delta > 0 else 1, 'units'))
             self.tiles.append((picture, caption))
             self.pending.append(n)
@@ -106,7 +106,9 @@ class ThumbnailReview:
         scope = ttk.LabelFrame(side, text='Changes apply to', padding=6)
         scope.pack(fill='x')
         ttk.Radiobutton(scope, text='All thumbnails', value='all', variable=self.scope, command=self.show_controls).pack(anchor='w')
-        ttk.Radiobutton(scope, text='This thumbnail only', value='one', variable=self.scope, command=self.show_controls).pack(anchor='w')
+        self.picked, self.one_text = {0}, tk.StringVar(value='Selected thumbnail')
+        ttk.Radiobutton(scope, textvariable=self.one_text, value='one', variable=self.scope, command=self.show_controls).pack(anchor='w')
+        ttk.Label(scope, text='Ctrl-click or Shift-click thumbnails\nto select several.', foreground='#7c808a').pack(anchor='w')
         self.kind = tk.StringVar(value='title')
         element = ttk.LabelFrame(side, text='Element', padding=6)
         element.pack(fill='x', pady=(8, 0))
@@ -131,6 +133,8 @@ class ThumbnailReview:
             ttk.Label(colors, text=text).pack(side='left')
             self.swatches[key] = tk.Button(colors, width=3, relief='solid', bd=1, command=lambda k=key: self.pick_color(k))
             self.swatches[key].pack(side='left', padx=(4, 14))
+        self.random_color_button = ttk.Button(colors, text='Random', width=8, command=self.random_color)
+        self.random_color_button.pack(side='right')
         self.words_text = tk.StringVar()
         ttk.Label(controls, textvariable=self.words_text).pack(anchor='w', pady=(6, 0))
         self.words = tk.Text(controls, width=28, height=5, font=('Segoe UI', 9), wrap='none')
@@ -153,8 +157,8 @@ class ThumbnailReview:
             ttk.Button(actions, text='New random title', command=self.random_title).pack(fill='x', pady=(0, 4))
         if len(thumb.get('characters') or []) > 1:
             ttk.Button(actions, text='Random character', command=self.random_character).pack(fill='x', pady=(0, 4))
-        ttk.Button(actions, text='Mirror this thumbnail', command=self.mirror).pack(fill='x')
-        self.reset_button = ttk.Button(actions, text='Reset this one to the batch layout', command=self.reset)
+        ttk.Button(actions, text='Mirror selected', command=self.mirror).pack(fill='x')
+        self.reset_button = ttk.Button(actions, text='Reset selected to the batch layout', command=self.reset)
         self.reset_button.pack(fill='x', pady=(4, 0))
 
         bottom = ttk.Frame(self.win, padding=(14, 8))
@@ -185,25 +189,29 @@ class ThumbnailReview:
                        for_job(self.layout_of(n), job), self.thumb.get('logo') or None, self.thumb.get('title_font') or None,
                        self.thumb.get('label_font') or None, job.get('character'))
 
-    def editable(self):
-        """The layout that edits change: the batch's, or the selected thumbnail's own (made on first edit)."""
-        job = self.jobs[self.current]
-        if self.scope.get() == 'one':
-            job['layout'] = layout_with(job.get('layout') or self.thumb['layout'])
-            return job['layout']
-        return self.thumb['layout']
+    def targets(self):
+        """The thumbnails an action applies to: all of them, or the selected ones."""
+        return list(range(len(self.jobs))) if self.scope.get() == 'all' else sorted(self.picked)
 
     def change(self, kind=None, **spec):
+        """Change the batch layout, or each selected thumbnail's own layout (made on its first edit)."""
         if self.quiet:
             return
-        self.editable()[kind or self.kind.get()].update(spec)
+        kind = kind or self.kind.get()
+        if self.scope.get() == 'one':
+            for n in self.picked:
+                job = self.jobs[n]
+                job['layout'] = layout_with(job.get('layout') or self.thumb['layout'])
+                job['layout'][kind].update(spec)
+        else:
+            self.thumb['layout'][kind].update(spec)
         self.after_change()
 
     def after_change(self):
         self.show_controls(sync=False)
         self.draw_view()
         own = self.scope.get() == 'one'
-        self.redraw([self.current] if own else [n for n, job in enumerate(self.jobs) if not job.get('layout')])
+        self.redraw(sorted(self.picked) if own else [n for n, job in enumerate(self.jobs) if not job.get('layout')])
 
     def label_of(self, n):
         job = self.jobs[n]
@@ -216,20 +224,36 @@ class ThumbnailReview:
             return
         if kind in ('text', 'text2'):
             return self.change(kind=kind, value=value)
-        if kind == 'title':
-            self.jobs[self.current]['title'] = ' '.join(value.split())
-        else:
-            self.jobs[self.current]['label'] = ' '.join(value.split())
+        for n in self.picked:
+            self.jobs[n]['title' if kind == 'title' else 'label'] = ' '.join(value.split())
         self.draw_view()
-        self.redraw([self.current])
+        self.redraw(sorted(self.picked))
 
     def random_title(self):
-        titles = load_titles(self.thumb['titles'])
-        if titles:
-            self.jobs[self.current]['title'] = random.choice(titles)
-            self.kind.set('title')
-            self.show_controls()
-            self.redraw([self.current])
+        """A new random title for every target, each line used before any repeats."""
+        targets = self.targets()
+        for n, title in zip(targets, deal_titles(load_titles(self.thumb['titles']), len(targets))):
+            self.jobs[n]['title'] = title
+        self.kind.set('title')
+        self.show_controls()
+        self.redraw(targets)
+
+    def random_color(self):
+        """A random bright colour for the selected text: every target thumbnail gets its own for the title; other
+        texts get one each when thumbnails are selected, or one shared colour for the whole batch."""
+        kind = self.kind.get()
+        if kind == 'title':
+            for n in self.targets():
+                self.jobs[n]['title_color'] = vivid_color()
+            self.redraw(self.targets())
+            return self.after_change()
+        if self.scope.get() == 'all':
+            return self.set_color('fill', vivid_color())
+        for n in self.picked:
+            job = self.jobs[n]
+            job['layout'] = layout_with(job.get('layout') or self.thumb['layout'])
+            job['layout'][kind]['fill'] = vivid_color()
+        self.after_change()
 
     def edit_text(self, event):
         if self.hit(event) in ('title', 'label', 'text', 'text2'):
@@ -239,13 +263,14 @@ class ThumbnailReview:
 
     def random_character(self):
         """Another character picture at random, never the one already shown."""
-        job = self.jobs[self.current]
-        shown = os.path.normcase(os.path.normpath(job.get('character') or ''))
-        others = [c for c in self.thumb['characters'] if os.path.normcase(os.path.normpath(c)) != shown]
-        job['character'] = random.choice(others or self.thumb['characters'])
+        for n in self.targets():
+            job = self.jobs[n]
+            shown = os.path.normcase(os.path.normpath(job.get('character') or ''))
+            others = [c for c in self.thumb['characters'] if os.path.normcase(os.path.normpath(c)) != shown]
+            job['character'] = random.choice(others or self.thumb['characters'])
         self.kind.set('character')
         self.show_controls()
-        self.redraw([self.current])
+        self.redraw(self.targets())
 
     def pick_color(self, key):
         kind = self.kind.get()
@@ -253,12 +278,18 @@ class ThumbnailReview:
         if not spec.get(key):
             return
         chosen = colorchooser.askcolor(spec[key], parent=self.win, title=f'{key.title()} colour')[1]
-        if not chosen:
+        if chosen:
+            self.set_color(key, chosen)
+
+    def set_color(self, key, chosen):
+        kind = self.kind.get()
+        if key not in self.layout_of(self.current)[kind]:
             return
         if kind == 'title' and key == 'fill':
             # Title colours can be dealt per thumbnail; this thumbnail only keeps its own, all thumbnails share one.
             if self.scope.get() == 'one':
-                self.jobs[self.current]['title_color'] = chosen
+                for n in self.picked:
+                    self.jobs[n]['title_color'] = chosen
                 return self.after_change()
             for job in self.jobs:
                 job.pop('title_color', None)
@@ -336,12 +367,12 @@ class ThumbnailReview:
 
     def use_background(self, path):
         if self.scope.get() == 'one':
-            job = self.jobs[self.current]
-            if path == self.thumb['background']:
-                job.pop('background', None)
-            else:
-                job['background'] = path
-            self.redraw([self.current])
+            for n in self.picked:
+                if path == self.thumb['background']:
+                    self.jobs[n].pop('background', None)
+                else:
+                    self.jobs[n]['background'] = path
+            self.redraw(sorted(self.picked))
         else:
             self.thumb['background'] = path
             self.redraw([n for n, job in enumerate(self.jobs) if not job.get('background')])
@@ -361,22 +392,36 @@ class ThumbnailReview:
         self.mark_background()
 
     def mirror(self):
-        job = self.jobs[self.current]
-        job['layout'] = mirrored(self.layout_of(self.current))
+        for n in self.picked:
+            self.jobs[n]['layout'] = mirrored(self.layout_of(n))
         self.scope.set('one')
         self.after_change()
 
     def reset(self):
-        self.jobs[self.current].pop('layout', None)
+        for n in self.picked:
+            self.jobs[n].pop('layout', None)
+        self.redraw(sorted(self.picked))
         self.scope.set('all')
         self.after_change()
 
     # ---------- drawing ----------
-    def select(self, n):
-        self.current = n
+    def select(self, n, event=None):
+        """Click selects one thumbnail; Ctrl-click adds or removes one; Shift-click selects the range from the shown one."""
+        shift, ctrl = bool(event and event.state & 0x1), bool(event and event.state & 0x4)
+        if shift:
+            self.picked = set(range(min(self.current, n), max(self.current, n) + 1)) | (self.picked if ctrl else set())
+        elif ctrl:
+            self.picked ^= {n}
+            self.picked = self.picked or {n}
+        else:
+            self.picked = {n}
+        self.current = n if n in self.picked else min(self.picked)
         for i, (tile, _) in enumerate(self.tiles):
-            tile.configure(relief='solid' if i == n else 'flat', background='#4fb3ff' if i == n else '#222')
-        if self.jobs[n].get('layout'):
+            tile.configure(relief='solid' if i in self.picked else 'flat',
+                           background='#4fb3ff' if i == self.current else '#2f6f9f' if i in self.picked else '#222')
+        many = len(self.picked) > 1
+        self.one_text.set(f'Selected thumbnails ({len(self.picked)})' if many else 'Selected thumbnail')
+        if many or self.jobs[self.current].get('layout'):
             self.scope.set('one')
         self.show_controls()
         self.mark_background()
@@ -402,6 +447,7 @@ class ThumbnailReview:
             self.strength.set(self.layout_of(self.current)['filter']['strength'])
             self.quiet = False
         shown = for_job(self.layout_of(self.current), self.jobs[self.current])[self.kind.get()]
+        self.random_color_button.state(['!disabled'] if shown.get('fill') else ['disabled'])
         for key, swatch in self.swatches.items():
             color = shown.get(key)
             swatch.configure(state='normal' if color else 'disabled', background=color or 'SystemButtonFace',

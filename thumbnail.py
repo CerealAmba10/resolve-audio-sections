@@ -3,6 +3,7 @@
 Styled like the Resolve Text+ layout it replaces: a fill, a thin black edge at 60%, a thick outer outline
 and a soft black shadow (pink title with a white outline; white label with a cyan outline).
 """
+import colorsys
 import os
 import random
 from pathlib import Path
@@ -179,6 +180,13 @@ def mirrored(layout):
 def for_job(layout, job):
     """The layout with a thumbnail's own dealt title colour, if it has one."""
     return layout_with(layout, title=dict(fill=job['title_color'])) if job.get('title_color') else layout
+
+
+def vivid_color(rng=random):
+    """A random bright, saturated colour like the default pink: any hue at full brightness, so never a brown,
+    grey or muddy one (those are dark or washed-out versions of a hue)."""
+    red, green, blue = colorsys.hsv_to_rgb(rng.random(), rng.uniform(0.75, 1.0), 1.0)
+    return '#%02x%02x%02x' % (round(red * 255), round(green * 255), round(blue * 255))
 
 
 def rgb(color):

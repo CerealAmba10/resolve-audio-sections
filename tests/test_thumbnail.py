@@ -45,6 +45,13 @@ class ThumbnailTest(unittest.TestCase):
         self.assertTrue(pink and max(pink) > 640 * 0.85 and sum(pink) / len(pink) > 640 * 0.5)
         self.assertTrue(cyan and max(cyan) < 640 * 0.4)
 
+    def test_random_colours_are_bright_and_saturated(self):
+        rng = random.Random(7)
+        for _ in range(200):
+            red, green, blue = thumbnail.rgb(thumbnail.vivid_color(rng))
+            self.assertEqual(max(red, green, blue), 255)            # full brightness: no browns or dark tones
+            self.assertLessEqual(min(red, green, blue), 64)         # saturated: no greys or pastels
+
     def test_colours_filter_and_character(self):
         person = self.folder / 'person.png'
         cutout = Image.new('RGBA', (200, 400), (0, 0, 0, 0))

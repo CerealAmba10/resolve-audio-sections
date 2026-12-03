@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.26
+
+- Random colour: a Random button beside Fill and Outline in the thumbnail editor gives the selected text a
+  random bright, saturated colour (never brown, grey or washed out); Random beside Title colours in the main
+  window adds one to the list. The colour picker is the Fill and Outline swatches.
+- Thumbnail editor, several at once: Ctrl-click or Shift-click thumbnails to select several; every control then
+  applies to all selected (move, size, tilt, colours, text, picture, mirror, reset). With All thumbnails,
+  Random colour, New random title and Random character give every thumbnail its own.
+
 ## 1.25
 
 - Thumbnail editor: Next character is now Random character. It picks another character picture at random,

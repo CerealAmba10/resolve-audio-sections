@@ -330,6 +330,7 @@ class Editor:
             tk.Button(self.color_strip, width=2, relief='solid', bd=1, background=color, activebackground=color,
                       command=lambda c=color: self.remove_title_color(c)).pack(side='left', padx=(0, 3))
         ttk.Button(self.color_strip, text='+', width=3, command=self.add_title_color).pack(side='left')
+        ttk.Button(self.color_strip, text='Random', width=8, command=self.add_random_title_color).pack(side='left', padx=(3, 0))
         if not self.title_colors:
             ttk.Label(self.color_strip, text='pink (default)', foreground=COLORS['dim']).pack(side='left', padx=(4, 0))
 
@@ -340,6 +341,11 @@ class Editor:
         if chosen and chosen not in self.title_colors:
             self.title_colors.append(chosen)
             self.show_title_colors()
+
+    def add_random_title_color(self):
+        from thumbnail import vivid_color
+        self.title_colors.append(vivid_color())
+        self.show_title_colors()
 
     def remove_title_color(self, color):
         self.title_colors.remove(color)
