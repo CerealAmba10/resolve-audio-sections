@@ -54,6 +54,8 @@ def connect(home=DATA):
         db.execute('ALTER TABLE folders ADD COLUMN autosort INTEGER DEFAULT 0')
     if 'parent' not in {r['name'] for r in db.execute('PRAGMA table_info(clips)')}:
         db.execute('ALTER TABLE clips ADD COLUMN parent TEXT')  # a teaser's main clip
+    if 'number' not in {r['name'] for r in db.execute('PRAGMA table_info(rotation)')}:
+        db.execute('ALTER TABLE rotation ADD COLUMN number INTEGER')  # the entry's shuffled place in the upload folder
     if 'moved' not in {r['name'] for r in db.execute('PRAGMA table_info(batches)')}:
         db.execute('ALTER TABLE batches ADD COLUMN moved INTEGER DEFAULT 0')  # moved, not copied: still library files
     return db
@@ -467,28 +469,53 @@ VIDEO = {'.mp4', '.mov', '.mkv', '.webm', '.m4v', '.avi'}
 
 
 def fill_rotation(db, folder, platform, month, size, rng=random, force=False):
-    """Add `size` random videos from `folder` to a site's month pool: ones never posted on this site first,
-    nothing already in it. With force, any file in the folder can be picked (videos still first)."""
+    """Add `size` random videos from `folder` to a site's month pool: only clips that have a teaser and have never
+    been posted on this site, in any month, and nothing already in the pool. With force, clips already posted
+    there and files without a teaser can fill what's left."""
     taken = {r['fp'] for r in db.execute('SELECT fp FROM rotation WHERE platform=? AND month=?', (platform, month))}
     posted = {r['fp'] for r in db.execute('SELECT fp FROM posts WHERE platform=?', (platform,))}
     rows = [r for r in db.execute('SELECT fp, name, parent FROM clips WHERE folder=? AND missing=0 ORDER BY name', (folder,))
             if r['fp'] not in taken]
-    video = lambda r: Path(r['name']).suffix.lower() in VIDEO and r['parent'] is None
-    groups = [[r['fp'] for r in rows if video(r) and r['fp'] not in posted], [r['fp'] for r in rows if video(r) and r['fp'] in posted]]
+    paired = {r['parent'] for r in rows if r['parent']}
+    video = lambda r: Path(r['name']).suffix.lower() in VIDEO and r['fp'] in paired
+    groups = [[r['fp'] for r in rows if video(r) and r['fp'] not in posted]]
     if force:
-        groups.append([r['fp'] for r in rows if not video(r)])
+        groups += [[r['fp'] for r in rows if video(r) and r['fp'] in posted],
+                   [r['fp'] for r in rows if not video(r) and r['parent'] is None]]
     for group in groups:
         rng.shuffle(group)
     db.executemany('INSERT INTO rotation(folder, platform, month, fp) VALUES(?, ?, ?, ?)',
                    [(folder, platform, month, fp) for fp in sum(groups, [])[:size]])
+    number_rotation(db, platform, month, rng)
+
+
+def rotation_stock(db, folder, platform):
+    """(clips with a teaser in the folder, how many of those were never posted on this site)."""
+    row = db.execute("""SELECT COUNT(*) paired, COALESCE(SUM(NOT EXISTS(SELECT 1 FROM posts p WHERE p.fp=c.fp AND p.platform=?)), 0) fresh
+        FROM clips c WHERE c.folder=? AND c.missing=0 AND c.parent IS NULL
+        AND EXISTS(SELECT 1 FROM clips t WHERE t.parent=c.fp AND t.missing=0)""", (platform, folder)).fetchone()
+    return row['paired'], row['fresh']
+
+
+def number_rotation(db, platform, month, rng=random):
+    """Give every entry without one a number, 1 up to the size of the pool, in shuffled order. The upload folder's
+    copies are named by it ("12", and "12T" for the teaser), so sorting that folder by name is a shuffle. Numbers
+    stick: entries kept through a new rotation keep theirs, and new entries take the free ones."""
+    rows = db.execute('SELECT id, number FROM rotation WHERE platform=? AND month=? ORDER BY id', (platform, month)).fetchall()
+    used = {r['number'] for r in rows}
+    free = [n for n in range(1, len(rows) + 1) if n not in used]
+    rng.shuffle(free)
+    db.executemany('UPDATE rotation SET number=? WHERE id=?', zip(free, [r['id'] for r in rows if r['number'] is None]))
     db.commit()
 
 
 def rotation(db, folder, platform, now, size=30, rng=random):
-    """This month's pool for a site. One pool per site and month, whichever folder is open: the first time it's
-    opened in a new month, it's picked from `folder`."""
+    """This month's pool for a site, each entry a clip with its teaser. One pool per site and month, whichever
+    folder is open: the first time it's opened in a new month, it's picked from `folder`."""
     month = now.strftime('%Y-%m')
-    pool = lambda: [dict(r) for r in db.execute("""SELECT r.id, r.fp, r.folder, c.name, c.missing, p.at uploaded
+    number_rotation(db, platform, month, rng)  # pools made before entries had numbers
+    pool = lambda: [dict(r) for r in db.execute("""SELECT r.id, r.fp, r.folder, r.number, c.name, c.missing, p.at uploaded,
+        (SELECT t.name FROM clips t WHERE t.parent=r.fp AND t.missing=0 ORDER BY t.name LIMIT 1) teaser
         FROM rotation r JOIN clips c ON c.fp=r.fp LEFT JOIN posts p ON p.id=r.post
         WHERE r.platform=? AND r.month=? ORDER BY r.id""", (platform, month))]
     items = pool()
@@ -529,9 +556,39 @@ MANUAL_DIR = 'Manual uploads'  # copies of each month's pool, left out of the li
 CUTOUT_DIR = 'No background'  # images with the background removed, made from library images
 
 
+def entry_files(db, item, now):
+    """A pool entry's files, clip first then its teaser: the copies in the month's folder when it has them (see
+    rotation_folder), the originals otherwise. Either way they sit side by side in one folder."""
+    row = db.execute('SELECT * FROM rotation WHERE id=?', (item,)).fetchone()
+    if not row:
+        return []
+    sources = [Path(r['folder']) / r['name'] for r in db.execute(
+        'SELECT folder, name FROM clips WHERE (fp=? OR parent=?) AND missing=0 ORDER BY parent IS NOT NULL, name',
+        (row['fp'], row['fp']))]
+    target = Path(row['folder']) / MANUAL_DIR / f"{row['platform']} {now:%B %Y}"
+    copies = [target / name for name, source, _ in rotation_copies(db, row['platform'], row['month']) if source in sources]
+    return copies if copies and all(c.is_file() for c in copies) else [s for s in sources if s.is_file()]
+
+
+def rotation_copies(db, platform, month):
+    """[(file name in the month's folder, original, its fingerprint)] for a pool: each clip under its entry's
+    shuffled number, its teaser under the same number with a T ("12.mp4", "12T.mp4")."""
+    copies, seen = [], {}
+    for row in db.execute("""SELECT r.number, c.fp, c.folder, c.name, c.parent FROM rotation r
+            JOIN clips c ON c.fp=r.fp OR c.parent=r.fp
+            WHERE r.platform=? AND r.month=? AND c.missing=0 ORDER BY r.number, c.parent IS NOT NULL, c.name""",
+                          (platform, month)).fetchall():
+        source = Path(row['folder']) / row['name']
+        stem = f"{row['number']}{'T' if row['parent'] else ''}"
+        seen[stem] = seen.get(stem, 0) + 1  # a second teaser of the same clip is "12T2"
+        copies.append((f"{stem}{seen[stem] if seen[stem] > 1 else ''}{source.suffix.lower()}", source, row['fp']))
+    return copies
+
+
 def rotation_folder(db, platform, now, create=True):
     """Copy this month's pool for a site, teasers too, into "Manual uploads/<site> <Month Year>" in the folder the
-    pool was last picked from. Copies of clips dropped from the pool are removed; anything else there is left alone.
+    pool was last picked from, renamed to shuffled numbers (see number_rotation). The originals are never touched.
+    Copies of clips dropped from the pool are removed or replaced; anything else there is left alone.
     With create=False, only a folder that already exists is updated; returns None otherwise."""
     month = now.strftime('%Y-%m')
     source = db.execute('SELECT folder FROM rotation WHERE platform=? AND month=? ORDER BY id DESC LIMIT 1',
@@ -542,23 +599,14 @@ def rotation_folder(db, platform, now, create=True):
     if not create and not target.is_dir():
         return None
     target.mkdir(parents=True, exist_ok=True)
-    wanted, fps = {}, set()
-    rows = db.execute("""SELECT c.fp, c.folder, c.name FROM rotation r JOIN clips c ON c.fp=r.fp OR c.parent=r.fp
-        WHERE r.platform=? AND r.month=? AND c.missing=0 ORDER BY r.id, c.parent IS NOT NULL""",
-                      (platform, month)).fetchall()
-    for row in rows:
-        source = Path(row['folder']) / row['name']
-        name, n = source.name, 1
-        while name.lower() in wanted:  # same file name from two subfolders
-            n += 1
-            name = f'{source.stem} ({n}){source.suffix}'
-        wanted[name.lower()] = (name, source)
-        fps.add(row['fp'])
+    copies = rotation_copies(db, platform, month)
+    wanted = {name.lower(): fp for name, _, fp in copies}
     library_fps = {r['fp'] for r in db.execute('SELECT fp FROM clips')}
     for path in target.iterdir():
-        if path.is_file() and path.name.lower() not in wanted and fingerprint(path) in library_fps - fps:
-            path.unlink()  # a copy of a library clip that's no longer in the pool; the original stays
-    for name, source in wanted.values():
+        # A copy of a library clip that's left the pool, or whose number now belongs to another clip. The originals stay.
+        if path.is_file() and (held := fingerprint(path)) in library_fps and wanted.get(path.name.lower()) != held:
+            path.unlink()
+    for name, source, _ in copies:
         if source.is_file() and not (target / name).exists():
             shutil.copy2(source, target / name)
     return target

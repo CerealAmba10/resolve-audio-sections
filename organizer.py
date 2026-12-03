@@ -21,7 +21,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 import backgrounds
 import library
 
-VERSION = '1.3.2'
+VERSION = '1.4.0'
 PORT = 47833
 REPO = 'CerealAmba10/resolve-audio-sections'
 ASSET = 'DuckysClipOrganizer.exe'
@@ -50,6 +50,45 @@ def pick_folder():
     folder = filedialog.askdirectory(parent=root, title='Choose a clip folder', mustexist=True)
     root.destroy()
     sys.stdout.write(str(Path(folder)) if folder else '')
+
+
+def reveal(paths):
+    """File Explorer on the files' folder with every one of them selected (they share a folder)."""
+    import ctypes
+    from ctypes import wintypes
+    shell = ctypes.windll.shell32
+    shell.ILCreateFromPathW.restype = ctypes.c_void_p
+    shell.ILCreateFromPathW.argtypes = [wintypes.LPCWSTR]
+    shell.ILFree.argtypes = [ctypes.c_void_p]
+    shell.SHOpenFolderAndSelectItems.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, wintypes.DWORD]
+    ctypes.windll.ole32.CoInitialize(None)
+    folder = shell.ILCreateFromPathW(str(paths[0].parent))
+    items = [shell.ILCreateFromPathW(str(p)) for p in paths]
+    try:
+        shell.SHOpenFolderAndSelectItems(folder, len(items), (ctypes.c_void_p * len(items))(*items), 0)
+    finally:
+        for item in [folder] + items:
+            shell.ILFree(item)
+
+
+def drag_out(window, paths):
+    """Start a real Windows file drag from the app window, so the files can be dropped on a site's upload box
+    like files dragged from File Explorer. Called while the mouse button is still down from the page's own drag."""
+    from System import Action
+    from System.Collections.Specialized import StringCollection
+    from System.Windows.Forms import Control, DataObject, DragDropEffects, MouseButtons
+    form = window.native
+
+    def drag():
+        if Control.MouseButtons != MouseButtons.Left:
+            return  # button already released: Windows would drop the files wherever the cursor is
+        files = StringCollection()
+        for path in paths:
+            files.Add(str(path))
+        data = DataObject()
+        data.SetFileDropList(files)
+        form.DoDragDrop(data, DragDropEffects.Copy)
+    form.BeginInvoke(Action(drag))  # on the window's own thread; returns at once, the drag runs there
 
 
 TAG = 'organizer-v'  # this app's release tags; the repo's plain vX.Y releases are Audio Sections
@@ -284,7 +323,7 @@ class App:
             return dict(path=str(target), name=target.name, copied=len(chosen), planned=len(items), skipped=skipped)
         if path == '/api/rotation/refresh':
             folder, platform, now = self.known(body['folder']), self.site(body['platform']), datetime.now()
-            library.refresh_rotation(self.db, folder, platform, now, force=bool(body.get('force')))
+            library.refresh_rotation(self.db, folder, platform, now, pool_size(body.get('size')), force=bool(body.get('force')))
             library.rotation_folder(self.db, platform, now, create=False)  # keep the month's folder in step
             return dict(ok=True)
         if path == '/api/rotation/folder':
@@ -293,6 +332,18 @@ class App:
                 raise ValueError('Nothing in this month’s pool yet.')
             os.startfile(target)
             return dict(path=str(target))
+        if path in ('/api/rotation/reveal', '/api/rotation/drag'):
+            files = library.entry_files(self.db, int(body['id']), datetime.now())
+            files = [f for f, part in zip(files, ('clip', 'teaser')) if body.get('part') in (None, part)]
+            if not files:
+                raise ValueError('Those files are no longer on disk.')
+            if path.endswith('reveal'):
+                reveal(files)
+            elif not self.window:
+                raise ValueError('Dragging works in the app window. Use Show files and drag from File Explorer.')
+            else:
+                drag_out(self.window, files)
+            return dict(files=[f.name for f in files])
         if path == '/api/rotation/uploaded':
             library.mark_uploaded(self.db, body['ids'], datetime.now())
             return dict(ok=True)
@@ -429,9 +480,11 @@ class App:
     def get(self, path, query):
         if path == '/api/rotation':
             now, folder = datetime.now(), self.known(query.get('folder', [''])[0])
-            items = library.rotation(self.db, folder, self.site(query.get('platform', [''])[0]), now)
+            platform = self.site(query.get('platform', [''])[0])
+            items = library.rotation(self.db, folder, platform, now, pool_size(query.get('size', [''])[0]))
+            paired, fresh = library.rotation_stock(self.db, folder, platform)
             names = [r['name'] for r in self.db.execute('SELECT name FROM clips WHERE folder=? AND missing=0', (folder,))]
-            return dict(month=now.strftime('%B %Y'), items=items, files=len(names),
+            return dict(month=now.strftime('%B %Y'), items=items, files=len(names), paired=paired, fresh=fresh,
                         videos=sum(Path(n).suffix.lower() in library.VIDEO for n in names))
         if path == '/api/backgrounds':
             folder = query.get('folder', [''])[0]
@@ -619,6 +672,14 @@ def main():
         return
     webbrowser.open(f'http://127.0.0.1:{PORT}/')
     threading.Event().wait()  # browser fallback: keep serving until the app is quit from the dashboard
+
+
+def pool_size(value):
+    """How many entries a month's pool gets: 30 unless the creator asked for another number."""
+    try:
+        return max(1, min(int(value), 500))
+    except (TypeError, ValueError):
+        return 30
 
 
 def tools_home():

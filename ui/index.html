@@ -152,19 +152,23 @@
           <button role="radio" data-show="queued" aria-checked="false">Queued</button>
           <button role="radio" data-show="uploaded" aria-checked="false">Uploaded</button>
         </div>
+        <label class="field inline"><span>Entries</span><input type="number" id="manual-size" min="1" max="500" value="30"></label>
         <span class="summary" id="manual-summary"></span>
       </div>
-      <p class="hint">30 random videos a month for each site, ones never posted there first, picked from the folder
-        selected on the left (pick another folder, then <b>New rotation</b>, to draw from it). Upload them by hand, then mark
-        them uploaded: each is logged with the site and the month it went up, and greys out until next month's pool.
-        <b>Open folder</b> copies the month's videos into <b>Manual uploads / Site Month Year</b> so they're easy to find.</p>
+      <p class="hint">Each entry is a clip with its teaser, so 30 entries is 60 files. Every month each site gets random
+        entries from the folder selected on the left. A clip already uploaded to that site is never picked for it
+        again, and clips without a teaser aren't picked. To change the number or the folder, set it and click <b>New rotation</b>. Drag an entry onto a site's
+        upload box to add both files (or drag just the clip or the teaser by its name), or use <b>Show files</b> to get
+        them in File Explorer. Then mark it uploaded: it's logged with the site and month, and greys out until next
+        month. <b>Open folder</b> copies the whole month into <b>Manual uploads / Site Month Year</b>, renamed to shuffled
+        numbers: <b>12</b> for a clip and <b>12T</b> for its teaser. The originals keep their names and stay where they are.</p>
       <ol class="batch-list manual-list" id="manual-list"></ol>
       <p class="empty" id="manual-empty" hidden>No videos in this folder to pick from.</p>
       <div class="actions sticky">
         <label class="check"><input type="checkbox" id="manual-all"> Select all queued</label>
         <button class="ghost" id="manual-folder" disabled>Open folder</button>
         <button class="ghost" id="manual-refresh">New rotation</button>
-        <button class="ghost" id="manual-force" title="Pick 30 from the selected folder now, whatever the file type">Grab 30 files</button>
+        <button class="ghost" id="manual-force" title="Fill the pool from the selected folder now, even with clips already uploaded to this site or files with no teaser">Grab any files</button>
         <button class="primary" id="manual-mark" disabled>Mark uploaded</button>
       </div>
     </section>

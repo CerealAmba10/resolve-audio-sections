@@ -363,14 +363,26 @@ async function createBatch() {
 const MANUAL_SITES = [...PLATFORMS, 'Instagram', 'TikTok', 'Reddit'];
 const manual = {items: [], month: '', show: '', picked: new Set()};
 const manualSite = () => $('manual-site').value;
+const manualSize = () => Math.max(1, Math.min(+$('manual-size').value || 30, 500));
+const baseName = name => name.split('/').pop();
+
+// A real Windows file drag, started by the app: the page's own drag is cancelled and can't carry files out.
+function dragFiles(id, part) {
+  return e => {
+    e.preventDefault();
+    e.stopPropagation();
+    run(() => api('/api/rotation/drag', {id, part}))();
+  };
+}
 
 async function loadManual() {
   if (!$('manual-site').options.length) {
     $('manual-site').replaceChildren(...MANUAL_SITES.map(p => el('option', {}, p)));
     $('manual-site').value = localStorage.getItem('manual-site') || 'Instagram';
+    $('manual-size').value = localStorage.getItem('manual-size') || 30;
   }
   $('manual-summary').textContent = 'Loading…';
-  const data = await api(`/api/rotation?folder=${encodeURIComponent(state.folder)}&platform=${encodeURIComponent(manualSite())}`);
+  const data = await api(`/api/rotation?folder=${encodeURIComponent(state.folder)}&platform=${encodeURIComponent(manualSite())}&size=${manualSize()}`);
   Object.assign(manual, data);
   manual.picked = new Set([...manual.picked].filter(id => manual.items.some(i => i.id === id && !i.uploaded)));
   renderManual();
@@ -380,19 +392,26 @@ function renderManual() {
   const done = manual.items.filter(i => i.uploaded).length;
   const source = manual.items.at(-1)?.folder;
   $('manual-summary').textContent = `${manual.month}${source ? ` · from ${source.split(/[\\/]/).pop()}` : ''}` +
-    ` · ${done} of ${manual.items.length} uploaded`;
-  const rows = manual.items.filter(i => !manual.show || (manual.show === 'uploaded') === !!i.uploaded);
+    ` · ${done} of ${manual.items.length} entries uploaded`;
+  const rows = manual.items.filter(i => !manual.show || (manual.show === 'uploaded') === !!i.uploaded)
+    .sort((a, b) => a.number - b.number);  // the order the upload folder shows them in
   $('manual-list').replaceChildren(...rows.map(i => {
-    const name = i.name.split('/').pop();
+    const name = baseName(i.name);
     const month = i.uploaded && new Date(i.uploaded.replace(' ', 'T')).toLocaleDateString('en-US', {month: 'long', year: 'numeric'});
-    return el('li', {class: i.uploaded ? 'done' : ''},
+    return el('li', {class: i.uploaded ? 'done' : '', draggable: 'true', title: 'Drag onto a site to add the clip and its teaser',
+        ondragstart: dragFiles(i.id)},
       i.uploaded ? el('span') : el('input', {type: 'checkbox', 'aria-label': `Select ${name}`, checked: manual.picked.has(i.id),
         onchange: e => { e.target.checked ? manual.picked.add(i.id) : manual.picked.delete(i.id); manualFooter(); }}),
       thumb(i.fp),
-      el('div', {}, el('div', {class: 'clip-name'}, name),
+      el('div', {},
+        el('div', {class: 'clip-name part', draggable: 'true', title: 'Drag just the clip', ondragstart: dragFiles(i.id, 'clip')}, name),
+        i.teaser ? el('div', {class: 'small part', draggable: 'true', title: 'Drag just the teaser', ondragstart: dragFiles(i.id, 'teaser')},
+                      baseName(i.teaser))
+                 : el('div', {class: 'small failed'}, 'No teaser'),
         i.uploaded ? el('div', {class: 'tags'}, el('span', {class: 'tag'}, manualSite()), el('span', {class: 'tag'}, month))
-          : el('div', {class: 'muted small'}, i.missing ? 'File missing' : 'Queued')),
-      el('button', {class: 'ghost small', onclick: run(() => api('/api/reveal', {fp: i.fp}))}, 'Show file'),
+          : el('div', {class: 'muted small'}, i.missing ? 'File missing'
+              : `Queued · in the upload folder as ${i.number}${i.teaser ? ` and ${i.number}T` : ''}`)),
+      el('button', {class: 'ghost small', onclick: run(() => api('/api/rotation/reveal', {id: i.id}))}, 'Show files'),
       i.uploaded
         ? el('button', {class: 'ghost small', onclick: run(async () => { await api('/api/rotation/undo', {id: i.id}); await loadManual(); })}, 'Undo')
         : el('button', {class: 'ghost small', onclick: run(() => markUploaded([i.id]))}, 'Uploaded'));
@@ -400,7 +419,9 @@ function renderManual() {
   $('manual-empty').hidden = manual.items.length > 0;
   $('manual-empty').textContent = !manual.files ? 'No clips found in this folder yet. Click Rescan, or check the folder in the sidebar.'
     : !manual.videos ? `None of the ${manual.files} files in this folder are videos (.mp4, .mov, .mkv, .webm, .m4v, .avi).`
-    : `This folder has ${manual.videos} videos, but none could go in the pool (teasers aren't picked). Try New rotation.`;
+    : !manual.paired ? `This folder has ${manual.videos} videos, but none has a teaser beside it, and only clips with a teaser are picked.`
+    : `All ${manual.paired} clips with a teaser in this folder have already been uploaded to ${manualSite()}, so there's nothing new to pick. ` +
+      'Add new clips, or use Grab any files to allow repeats.';
   $('manual-folder').disabled = !manual.items.length;
   manualFooter();
 }
@@ -423,11 +444,14 @@ async function markUploaded(ids) {
 async function refreshRotation(force = false) {
   const queued = manual.items.filter(i => !i.uploaded).length;
   const from = state.folders.find(f => f.path === state.folder)?.name || 'this folder';
-  if (queued && !confirm(`Replace the ${queued} clip${queued === 1 ? '' : 's'} not uploaded yet with 30 new random ones from ${from} for ${manualSite()}? ` +
+  if (queued && !confirm(`Replace the ${queued} clip${queued === 1 ? '' : 's'} not uploaded yet with ${manualSize()} new random ones from ${from} for ${manualSite()}? ` +
                'Uploaded clips stay logged.')) return;
-  await api('/api/rotation/refresh', {folder: state.folder, platform: manualSite(), force});
+  localStorage.setItem('manual-size', manualSize());
+  await api('/api/rotation/refresh', {folder: state.folder, platform: manualSite(), force, size: manualSize()});
   manual.picked.clear();
   await loadManual();
+  const got = manual.items.filter(i => !i.uploaded).length;
+  if (got < manualSize() && !force) toast(`Picked ${got}: that's every clip in ${from} that has a teaser and hasn't been uploaded to ${manualSite()} yet.`);
 }
 
 /* Backgrounds */
@@ -784,6 +808,8 @@ $('manual-all').onchange = () => {
   renderManual();
 };
 $('manual-mark').onclick = run(() => markUploaded([...manual.picked]));
+// Files dropped back on the app (a drag that ends here) must not make the window open them.
+for (const type of ['dragover', 'drop']) window.addEventListener(type, e => e.preventDefault());
 $('manual-refresh').onclick = run(() => refreshRotation());
 $('manual-force').onclick = run(() => refreshRotation(true));
 $('bg-download').onclick = run(async () => { await api('/api/backgrounds/setup', {model: bgModel()}); await loadBackgrounds(); });

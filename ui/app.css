@@ -258,6 +258,10 @@ img.thumb:not([src]), .detail img:not([src]) { content: linear-gradient(var(--su
 .manual-list { margin-top: 12px; }
 .manual-list li { grid-template-columns: 28px 20px 72px 1fr auto auto; }
 .manual-list li.done { opacity: 0.45; }
+.manual-list li[draggable] { cursor: grab; }
+.manual-list .part { width: fit-content; }
+.manual-list .part:hover { text-decoration: underline dotted; }
+#manual-size { width: 76px; font-variant-numeric: tabular-nums; }
 .manual-list li.done:hover { opacity: 0.75; }
 .manual-list .actions-cell { display: flex; gap: 6px; }
 .tags { display: flex; gap: 6px; margin-top: 3px; }

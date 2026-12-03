@@ -228,12 +228,14 @@ class FolderTests(unittest.TestCase):
     def test_monthly_manual_rotation(self):
         for n in range(40):
             (self.folder / f'v{n}.mp4').write_bytes(f'video {n}'.encode())
+            (self.folder / f'v{n} teaser.mp4').write_bytes(f'teaser {n}'.encode())
         library.scan(self.db, self.folder)
         folder = str(self.folder.resolve())
         library.record_post(self.db, 'TikTok', name='v0.mp4')  # posted elsewhere: still fresh for Instagram
         pool = library.rotation(self.db, folder, 'Instagram', NOW)
         self.assertEqual(len(pool), 30)
-        self.assertTrue(all(p['name'].lower().endswith(('.mp4', '.mov')) for p in pool))  # videos only, no images
+        self.assertEqual({(p['name'][0], p['teaser']) for p in pool},  # only clips with a teaser, each with it
+                         {('v', p['name'][:-4] + ' teaser.mp4') for p in pool})
         self.assertEqual(library.rotation(self.db, folder, 'Instagram', NOW), pool)  # same pool all month
         library.mark_uploaded(self.db, [pool[0]['id'], pool[1]['id']], NOW)
         library.mark_uploaded(self.db, [pool[0]['id']], NOW)  # twice: logged once
@@ -259,25 +261,63 @@ class FolderTests(unittest.TestCase):
         other = Path(self.temp.name, 'other')
         other.mkdir()
         (other / 'o.mp4').write_bytes(b'other folder')
+        (other / 'o teaser.mp4').write_bytes(b'other teaser')
         library.scan(self.db, other)
         self.assertEqual(library.rotation(self.db, str(other.resolve()), 'TikTok', NOW)[0]['fp'],
                          library.rotation(self.db, folder, 'TikTok', NOW)[0]['fp'])  # same pool from any folder
         library.refresh_rotation(self.db, str(other.resolve()), 'TikTok', NOW)  # a new rotation picks from the open one
         self.assertEqual([Path(p['name']).name for p in library.rotation(self.db, folder, 'TikTok', NOW)], ['o.mp4'])
 
-    def test_rotation_folder_holds_the_months_pool(self):
-        self.fill(['Gym.mp4', 'Gym teaser.mp4', 'IRL.mp4'])
-        (self.folder / 'sub').mkdir()
-        (self.folder / 'sub' / 'IRL.mp4').write_bytes(b'other irl')
+    def test_uploaded_clips_are_never_picked_for_that_site_again(self):
+        self.fill([f'v{n}{t}.mp4' for n in range(40) for t in ('', ' teaser')])
         library.scan(self.db, self.folder)
         folder = str(self.folder.resolve())
-        self.assertEqual(len(library.rotation(self.db, folder, 'Instagram', NOW)), 3)  # teasers aren't picked
+        october = library.rotation(self.db, folder, 'Instagram', NOW)
+        library.mark_uploaded(self.db, [p['id'] for p in october], NOW)
+        done = {p['fp'] for p in october}
+        (self.folder / october[0]['name']).rename(self.folder / 'renamed after upload.mp4')  # the state follows the file
+        (self.folder / october[0]['teaser']).rename(self.folder / 'renamed after upload teaser.mp4')
+        library.scan(self.db, self.folder)
+        self.assertEqual(library.rotation_stock(self.db, folder, 'Instagram'), (40, 10))
+        november = library.rotation(self.db, folder, 'Instagram', NOW + timedelta(days=31))
+        self.assertEqual((len(november), {p['fp'] for p in november} & done), (10, set()))  # only what's left, no repeats
+        library.mark_uploaded(self.db, [p['id'] for p in november], NOW + timedelta(days=31))
+        december = NOW + timedelta(days=62)
+        self.assertEqual(library.rotation(self.db, folder, 'Instagram', december), [])  # nothing new: no silent repeats
+        self.assertEqual(len(library.rotation(self.db, folder, 'TikTok', december)), 30)  # each site keeps its own record
+        library.refresh_rotation(self.db, folder, 'Instagram', december, force=True)  # repeats only when asked for
+        self.assertEqual(len(library.rotation(self.db, folder, 'Instagram', december)), 30)
+
+    def test_rotation_folder_holds_the_months_pool(self):
+        self.fill(['Gym.mp4', 'Gym teaser.mp4', 'IRL.mp4', 'IRL teaser.mp4', 'Solo.mp4'])
+        (self.folder / 'sub').mkdir()
+        (self.folder / 'sub' / 'IRL.mp4').write_bytes(b'other irl')
+        (self.folder / 'sub' / 'IRL teaser.mp4').write_bytes(b'other irl teaser')
+        library.scan(self.db, self.folder)
+        folder = str(self.folder.resolve())
+        pool = library.rotation(self.db, folder, 'Instagram', NOW)
+        self.assertEqual(sorted(p['name'] for p in pool), ['Gym.mp4', 'IRL.mp4', 'sub/IRL.mp4'])  # Solo has no teaser
+        self.assertEqual(sorted(p['number'] for p in pool), [1, 2, 3])  # each entry has its shuffled place
+        gym, n = next((p['id'], p['number']) for p in pool if p['name'] == 'Gym.mp4')
+        self.assertEqual(library.entry_files(self.db, gym, NOW), [Path(folder, 'Gym.mp4'), Path(folder, 'Gym teaser.mp4')])
         target = library.rotation_folder(self.db, 'Instagram', NOW)
         self.assertEqual(target, self.folder / 'Manual uploads' / 'Instagram October 2026')
-        self.assertEqual({p.name for p in target.iterdir()},  # the teaser comes along; same names get (2)
-                         {'Gym.mp4', 'Gym teaser.mp4', 'IRL.mp4', 'IRL (2).mp4'})
+        self.assertEqual({p.name for p in target.iterdir()},  # copies named by number, each teaser beside its clip
+                         {'1.mp4', '1T.mp4', '2.mp4', '2T.mp4', '3.mp4', '3T.mp4'})
+        self.assertEqual(((target / f'{n}.mp4').read_bytes(), (target / f'{n}T.mp4').read_bytes()), (b'Gym.mp4', b'Gym teaser.mp4'))
+        self.assertEqual(library.entry_files(self.db, gym, NOW), [target.resolve() / f'{n}.mp4', target.resolve() / f'{n}T.mp4'])
+        self.assertTrue((self.folder / 'Gym.mp4').is_file() and (self.folder / 'Gym teaser.mp4').is_file())  # copied, not moved
+        library.mark_uploaded(self.db, [gym], NOW)
+        self.db.execute('DELETE FROM rotation WHERE id != ?', (gym,))  # the other two leave the pool...
+        self.db.execute("INSERT INTO rotation(folder, platform, month, fp, number) SELECT folder, 'Instagram', '2026-10', fp, ? "
+                        "FROM clips WHERE name='Solo.mp4'", (3 - n if n != 2 else 1,))  # ...and another clip takes a freed number
+        library.rotation_folder(self.db, 'Instagram', NOW)
+        taken = 3 - n if n != 2 else 1
+        self.assertEqual({p.name for p in target.iterdir()}, {f'{n}.mp4', f'{n}T.mp4', f'{taken}.mp4'})
+        self.assertEqual((target / f'{taken}.mp4').read_bytes(), b'Solo.mp4')  # not the clip that had that number before
+        library.unmark_uploaded(self.db, gym)
         (target / 'my notes.txt').write_text('mine')
-        self.assertEqual(library.scan(self.db, self.folder), 4)  # the copies aren't new clips
+        self.assertEqual(library.scan(self.db, self.folder), 7)  # the copies aren't new clips
         library.refresh_rotation(self.db, folder, 'Instagram', NOW, size=0)  # pool emptied
         self.assertIsNone(library.rotation_folder(self.db, 'Instagram', NOW))
         library.rotation(self.db, folder, 'Instagram', NOW, size=1)
@@ -286,7 +326,7 @@ class FolderTests(unittest.TestCase):
         self.db.execute("INSERT INTO rotation(folder, platform, month, fp) VALUES(?, 'Instagram', '2026-10', 'none')", (folder,))
         library.rotation_folder(self.db, 'Instagram', NOW)
         self.assertEqual([p.name for p in target.iterdir()], ['my notes.txt'])  # copies gone, the rest left alone
-        self.assertEqual(len(list(self.folder.rglob('*.mp4'))), 4)  # originals untouched
+        self.assertEqual(len(list(self.folder.rglob('*.mp4'))), 7)  # originals untouched
 
     def test_scan_flags_missing_files(self):
         library.scan(self.db, self.folder)
