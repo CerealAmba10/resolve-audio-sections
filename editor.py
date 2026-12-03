@@ -11,13 +11,14 @@ from tkinter import filedialog, messagebox, ttk
 import detection as d
 import theme
 from updater import VERSION
-from media import STILL_TYPES, Cancelled, still_video, track_envelope
+from media import STILL_TYPES, Cancelled, still_video, tiny_frame, track_envelope
 from review import ThumbnailReview
 from thumbnail import changed_at, layout_with
 
 ROLES = ('Primary', 'Background')
 RULER, CLIP_LANE, LANE = 22, 30, 58
 DB_MIN = -80.0
+STILL_DIFFERENCE = 6.0      # mean grey-level difference (0-255) between miniatures below which a clip's video is "still"
 COLORS = dict(bg='#1c1d21', lane='#25272d', grid='#34363d', text='#c9ccd3', dim='#7c808a', primary='#4fb3ff',
               background='#5d616b', threshold='#ffb547', keep='#3ddc97', quiet='#a78bfa', short='#6b6f78', off='#a8443f', select='#ffffff')
 PAUSE_ONLY = {'min_silence', 'min_burst', 'min_quiet'}
@@ -267,7 +268,19 @@ class Editor:
             ttk.Button(panel, text='…', width=3, command=lambda v=var, t=types, m=many: self.pick_file(v, t, m)).grid(
                 row=row, column=2, padx=(4, 0))
         self.thumb_hint = ttk.Label(panel, foreground=COLORS['dim'], text='')
-        self.thumb_hint.grid(row=13, column=0, columnspan=3, sticky='w')
+        self.thumb_hint.grid(row=14, column=0, columnspan=3, sticky='w')
+        whole = ttk.Frame(panel)
+        whole.grid(row=13, column=0, columnspan=3, sticky='ew', pady=(4, 0))
+        self.clip_all = tk.BooleanVar(value=False)
+        self.clip_all_box = ttk.Checkbutton(whole, text='Thumbnail as its whole video', variable=self.clip_all,
+                                            state='disabled', command=self.set_clip_all)
+        self.clip_all_box.pack(side='left')
+        self.still_button = ttk.Button(whole, text='Find still clips', command=self.find_still_clips)
+        self.still_button.pack(side='right')
+        self.still_found = self.still_checked = self.after_still = None
+        self.auto_still = tk.BooleanVar(value=self.settings.get('auto_still', True))
+        ttk.Checkbutton(panel, text='Always replace still video (a "thank you" card) with it',
+                        variable=self.auto_still).grid(row=15, column=0, columnspan=3, sticky='w')
         ttk.Label(panel, text='Title colours').grid(row=7, column=0, sticky='w')
         self.color_strip = ttk.Frame(panel)
         self.color_strip.grid(row=7, column=1, columnspan=2, sticky='w', pady=1)
@@ -370,7 +383,75 @@ class Editor:
             return 1.0
 
     def clip_thumb_seconds(self, section):
+        if section.get('thumb_all'):          # the thumbnail stays up for the whole clip (and its teaser)
+            return section['end'] - section['start'] + 1.0
         return section.get('thumb', self.thumb_default())
+
+    def set_clip_all(self):
+        """The selected clip shows its thumbnail instead of its video from start to end (sound unchanged)."""
+        if self.selected is not None and self.selected < len(self.sections):
+            section = self.sections[self.selected]
+            section['thumb_all'] = bool(self.clip_all.get())
+            section.pop('thumb_auto', None)
+            self.refresh_table()
+
+    def source_at(self, seconds):
+        """The top enabled video item at a timeline time: (file, seconds into that file), or None."""
+        fps, frame = float(self.fps), self.timeline['start'] + seconds * float(self.fps)
+        for track in reversed(self.request['timeline'].get('video', [])):
+            for item in track['items'] if track.get('enabled', True) else []:
+                if item.get('enabled', True) and item.get('path') and item['start'] <= frame < item['end']:
+                    if Path(item['path']).suffix.lower() in STILL_TYPES:
+                        return item['path'], 0.0
+                    return item['path'], round((item.get('source_start_frame') or 0) / float(item.get('media_fps') or fps)
+                                               + (frame - item['start']) / fps, 3)
+
+    def find_still_clips(self):
+        """Look for clips whose video is a still card or loop (the picture hardly changes from start to end) and
+        give them the thumbnail as their whole video. Runs in the background; the list marks what it found."""
+        if not self.thumb_settings():
+            return messagebox.showerror('Thumbnail', 'Choose a background picture first.', parent=self.win)
+        clips = [(i, s['start'], s['end']) for i, s in enumerate(self.sections) if s['use'] and s['keep']]
+        self.still_button.state(['disabled'])
+        self.status.set(f'Looking at the video of {len(clips)} clips…')
+
+        def work():
+            found = []
+            for i, start, end in clips:
+                frames = []
+                for share in (0.1, 0.3, 0.5, 0.7, 0.9):
+                    place = self.source_at(start + (end - start) * share)
+                    try:
+                        frames.append(place and tiny_frame(*place))
+                    except Exception:
+                        frames.append(None)
+                if all(frames) and max(sum(abs(a - b) for a, b in zip(frames[0], other)) / 576 for other in frames[1:]) < STILL_DIFFERENCE:
+                    found.append(i)
+            self.still_found = (found, [(i, s, e) for i, s, e in clips])
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_still_clips(self):
+        found, clips = self.still_found
+        self.still_found = None
+        self.still_button.state(['!disabled'])
+        same = [(i, s['start'], s['end']) for i, s in enumerate(self.sections) if s['use'] and s['keep']] == clips
+        action, self.after_still = self.after_still, None
+        if not same:
+            return self.status.set('The clips changed while looking; click Find still clips again.')
+        self.still_checked = clips
+        for i in found:
+            if self.sections[i].get('thumb_all') is not False:        # not a clip the user unticked
+                self.sections[i].update(thumb_all=True, thumb_auto=True)
+        if action:           # Render or Edit thumbnails was waiting for this check
+            self.refresh_table()
+            self.status.set(f'{len(found)} of {len(clips)} clips have a still video and show the thumbnail for their whole '
+                            'length: marked "whole clip (auto)" in the list.' if found else '')
+            return self.render(action)
+        self.refresh_table()
+        self.show_clip_thumb()
+        self.status.set(f'{len(found)} of {len(clips)} clips have a still video and now show the thumbnail for their whole '
+                        'length: marked "whole clip (auto)" in the list. Untick the box on any to undo.' if found else
+                        f'None of the {len(clips)} clips has a still video.')
 
     def set_clip_thumb(self):
         """The per-clip spinbox: a value here overrides the all-clips value for the selected clip."""
@@ -394,6 +475,8 @@ class Editor:
         self.clip_thumb.set(self.clip_thumb_seconds(section) if section else self.thumb_default())
         self.quiet = False
         state = 'normal' if section else 'disabled'
+        self.clip_all.set(bool(section and section.get('thumb_all')))
+        self.clip_all_box.configure(state=state)
         self.clip_thumb_box.configure(state=state)
         self.clip_thumb_reset.configure(state='normal' if section and 'thumb' in section else 'disabled')
         self.clip_thumb_label.configure(text=f'Clip at {clock(section["start"])} (s)' if section else 'Selected clip (s)',
@@ -496,6 +579,8 @@ class Editor:
                 track['status'].configure(text='scan failed', foreground=COLORS['off'])
                 self.win.after(0, lambda t=track['label'], v=value: messagebox.showerror(
                     'Audio scan failed', f'{t}:\n{v}', parent=self.win))
+        if self.still_found:
+            self.show_still_clips()
         if all(t['envelope'] is not None or 'failed' in str(t['status'].cget('text')) for t in self.tracks):
             busy = self.busy
             for button in (self.render_button, self.cuts_button):
@@ -588,6 +673,8 @@ class Editor:
             shown = self.clip_thumb_seconds(section)
             thumb = ('—' if not self.thumb_settings() else 'cover only' if shown <= 0 else f'{shown:g} s') + \
                 (' (this clip)' if 'thumb' in section and self.thumb_settings() else '')
+            if section.get('thumb_all') and self.thumb_settings():
+                thumb = 'whole clip (auto)' if section.get('thumb_auto') else 'whole clip'
             if self.thumb_settings() and section['use'] and section['keep']:
                 thumb, teaser_number = f'TEASER {teaser_number} · {thumb}', teaser_number + 1
             self.table.insert('', 'end', iid=str(i), values=(use, name, clock(section['start']),
@@ -783,6 +870,13 @@ class Editor:
         if not folder.is_absolute():
             return messagebox.showerror('Folder', 'Choose an output folder.', parent=self.win)
         thumb = self.thumb_settings()
+        clips = [(i, s['start'], s['end']) for i, s in enumerate(self.sections) if s['use'] and s['keep']]
+        if thumb and action != 'cuts' and self.auto_still.get() and clips and clips != self.still_checked:
+            # First find the clips whose video is only a still card, so the card is never shown; then carry on.
+            if not self.after_still:
+                self.after_still = action
+                self.find_still_clips()
+            return
         pictures = [('background picture', p) for p in thumb['backgrounds']] + \
             [('character picture', p) for p in thumb['characters']] if thumb else []
         for label, path in pictures + [('titles file', thumb and thumb['titles']), ('logo', thumb and thumb['logo']),
@@ -800,6 +894,7 @@ class Editor:
                                                 'Change the file name, the folder or Next TEASER #.', parent=self.win)
             base = self.target['start'] if self.target else self.timeline['start']
             jobs.append(dict(name=name, teaser=name + 'T', mark_in=base + first, thumb_seconds=self.clip_thumb_seconds(s),
+                             thumb_all='auto' if s.get('thumb_auto') else bool(s.get('thumb_all')),
                              mark_out=base + last, frames=last - first + 1, first=first, last=last,
                              # a marker on the cuts timeline ends the teaser; else the setting (short clip: whole clip)
                              teaser_frames=s.get('teaser_frames') or min(teaser_frames, last - first + 1),
@@ -911,7 +1006,8 @@ class Editor:
         roles = dict(self.settings.get('roles', {}))
         roles.update({t['name'] or f"A{t['index']}": t['role'].get() for t in self.tracks})
         self.settings.update({key: self.setting(key) for key in d.DEFAULTS}, roles=roles, pauses=self.pauses.get(),
-                             whole=self.whole.get(), whole_teaser=self.whole_teaser.get(), gpu=self.gpu.get())
+                             whole=self.whole.get(), whole_teaser=self.whole_teaser.get(), gpu=self.gpu.get(),
+                             auto_still=self.auto_still.get())
         self.cancel.set()
         self.win.destroy()
         self.on_render(dict(stem=stem, output=str(folder), fps=str(self.fps), teaser_frames=teaser_frames,

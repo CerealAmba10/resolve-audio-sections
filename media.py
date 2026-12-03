@@ -264,6 +264,15 @@ def screencap(source, seconds, target):
     partial.replace(target)
 
 
+def tiny_frame(source, seconds):
+    """A 32x18 greyscale miniature of the frame at `seconds` (576 bytes), for telling whether a picture changes."""
+    result = subprocess.run([tool('ffmpeg'), '-hide_banner', '-nostdin', '-v', 'error',
+                             *(['-ss', f'{seconds:.3f}'] if seconds > 0 else []), '-i', str(source), '-frames:v', '1',
+                             '-vf', 'scale=32:18,format=gray', '-f', 'rawvideo', '-'], capture_output=True, timeout=120,
+                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    return result.stdout if len(result.stdout) == 576 else None
+
+
 def make_teaser(full, teaser, frames, fps, fade, thumb=None, thumb_seconds=0.0, cancel=None):
     """First `frames` frames of a rendered full clip, fading out at the end, with the thumbnail at the start."""
     if Path(teaser).exists():

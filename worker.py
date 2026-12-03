@@ -481,6 +481,10 @@ class Worker:
             self.finished_names.update(j['name'] for j in batch['jobs'])
             self.end_render()
             return
+        replaced = [j['name'] + (' (found automatically)' if j.get('thumb_all') == 'auto' else '')
+                    for j in batch['jobs'] if j.get('thumb_all') and batch.get('thumb')]
+        if replaced:
+            log(self.home, f"thumbnail as the whole video: {', '.join(replaced)}")
         if media.use_gpu:
             log(self.home, f"graphics card encoding: {(media.gpu_encoder() or ['not available, using the processor'])[0]}")
         log(self.home, f"render requested: {', '.join(j['name'] for j in jobs)} from "
@@ -615,6 +619,8 @@ class Worker:
                     ('\n\nRun Audio Sections again on this timeline to render the rest.'
                      if any(w.endswith('not rendered') for w in value) else '')
                 title = 'Stopped' if self.cancel.is_set() else 'Finished with problems' if value else 'All done'
+                swapped = [j['name'] for j in self.batch['jobs'] if j.get('thumb_all') and self.batch.get('thumb')]
+                note += f"\n\nThumbnail as the whole video: {', '.join(swapped)}." if swapped else ''
                 self.done(title, f'{count} clips and {len(teasers)} teasers saved.{note}' if title == 'All done' else
                           f'{count - len(value)} of {count} clips finished.{note}', self.batch['output'])
             else:

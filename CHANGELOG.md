@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.30
+
+- Thumbnail as the whole video: select a clip and tick "Thumbnail as its whole video" to show its thumbnail instead
+  of its video from start to end, in the clip and its teaser (sound unchanged).
+- Still video is replaced automatically: before Render or Edit thumbnails, clips whose video is only a still card
+  (such as a "thank you for watching" screen) are found and get the thumbnail as their whole video. They are
+  marked "whole clip (auto)" in the list, named in the final window and in log.txt; untick the box on a clip to
+  keep its video. Find still clips runs the check on demand; "Always replace still video" turns it off.
+
 ## 1.29
 
 - Files edited on disk are picked up without restarting: a changed background, character, logo or font is
