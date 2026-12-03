@@ -40,8 +40,7 @@ class ThumbnailReview:
         self.win.title('Review thumbnails')
         self.win.geometry(f'{TILE_W + VIEW_W + 330}x{VIEW_H + 395}')
         self.win.protocol('WM_DELETE_WINDOW', self.back)
-        self.win.lift()
-        self.win.focus_force()
+        self.win.withdraw()       # shown once built and themed, so it never flashes white in dark mode
         ttk.Label(self.win, padding=(14, 10, 14, 4), text=f'{len(jobs)} thumbnails. Pick one on the left; drag things in '
                   'the preview to move them, double-click one to change its text; size, tilt and colours are on the right.').pack(anchor='w')
         body = ttk.Frame(self.win, padding=(14, 4))
@@ -172,6 +171,10 @@ class ThumbnailReview:
             threading.Thread(target=self.grab_screencaps, daemon=True).start()
             self.win.after(200, self.collect_shots)
         theme.window(self.win)
+        self.win.update_idletasks()
+        self.win.deiconify()
+        self.win.lift()
+        self.win.focus_force()
         self.select(0)
         self.filling = True
         self.win.after(10, self.draw_tiles)

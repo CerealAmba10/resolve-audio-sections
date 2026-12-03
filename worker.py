@@ -369,6 +369,12 @@ class Worker:
         try:
             # A cuts timeline made earlier opens with its pieces as the clips, and its saved name and folder.
             record = self.cuts_registry().get(request['timeline']['name'])
+            pieces = record and pieces_of(request['timeline'])
+            # Only a real cuts timeline of this project opens that way: a new timeline that merely reuses an old
+            # cuts timeline's name (one uncut recording, or another project's) is cut automatically like any other.
+            if record and (len(pieces) < 2 or record.get('project', project_key(request)) != project_key(request)):
+                log(self.home, f"ignoring a stale cuts record for \"{request['timeline']['name']}\"")
+                record = pieces = None
             # The project has the authority over clip name and folder: what was last used in this project wins
             # over a cuts timeline's record; a project's first run is named after the project.
             remembered = self.settings.get('projects', {}).get(project_key(request), {})
@@ -376,7 +382,7 @@ class Worker:
             names.setdefault('stem', request.get('project') or '')
             names['teaser_next'] = self.settings.get('teaser_counts', {}).get(timeline_key(request), 0) + 1
             self.editor = Editor(self.root, request, self.settings, self.render, self.cancelled, self.send,
-                                 pieces=record and pieces_of(request['timeline']), defaults=names, home=self.home,
+                                 pieces=pieces, defaults=names, home=self.home,
                                  check_updates=self.check_now)
         except Exception as error:
             write_state(self.home, request['id'], 'error', message=f'Could not read the timeline: {error}')
@@ -409,7 +415,7 @@ class Worker:
                 self.done('Cuts timeline deleted', result.get('message', ''))
         if result['status'] == 'cuts_ready' and self.record:
             registry = self.cuts_registry()
-            registry[result['timeline']] = self.record
+            registry[result['timeline']] = dict(self.record, project=project_key(self.request))
             atomic_text(self.home / 'cuts.json', json.dumps(registry, indent=1))
         log(self.home, f"Resolve: {result['status']} {result.get('message', '')}")
         if self.editor:

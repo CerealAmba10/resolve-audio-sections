@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.28
+
+- Dark mode: windows no longer open white and then turn dark; they appear once they are fully drawn.
+- A new timeline that reuses the name of an old cuts timeline no longer opens as one whole clip; it is cut
+  automatically straight away.
+
 ## 1.27
 
 - The whole-timeline clip no longer gets a teaser unless you tick "and make a teaser of it too" under Also render

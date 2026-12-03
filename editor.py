@@ -75,11 +75,14 @@ class Editor:
         self.pending = None
 
         self.win = tk.Toplevel(master)
+        self.win.withdraw()       # shown once built and themed, so it never flashes white in dark mode
         self.win.title(f"Audio Sections · {timeline['name']}")
         self.win.geometry('1280x860')
         self.win.minsize(980, 640)
         self.win.protocol('WM_DELETE_WINDOW', self.close)
         self.build(timeline)
+        self.win.update_idletasks()
+        self.win.deiconify()
         self.win.lift()
         self.win.focus_force()
         for n in range(len(self.tracks)):
