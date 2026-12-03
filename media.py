@@ -187,6 +187,31 @@ def video_size(path):
     return int(width), int(height)
 
 
+CPU_ENCODER = ['libx264', '-preset', 'medium', '-crf', '16']
+GPU_ENCODERS = (['h264_nvenc', '-preset', 'p5', '-rc', 'vbr', '-cq', '22', '-b:v', '0'],          # NVIDIA
+                ['h264_amf', '-quality', 'quality', '-rc', 'cqp', '-qp_i', '21', '-qp_p', '21', '-qp_b', '23'],   # AMD
+                ['h264_qsv', '-global_quality', '21'])                                            # Intel
+use_gpu = False           # set from the batch: encode on the graphics card when one of the encoders works
+_gpu_encoder = []
+
+
+def gpu_encoder():
+    """The first graphics-card H.264 encoder that really works on this computer (tried once), or None."""
+    if not _gpu_encoder:
+        _gpu_encoder.append(None)
+        for choice in GPU_ENCODERS:
+            try:
+                tried = run([tool('ffmpeg'), '-hide_banner', '-nostdin', '-v', 'error', '-f', 'lavfi', '-i',
+                             'color=black:s=640x360:r=30:d=0.5', '-c:v', *choice, '-pix_fmt', 'yuv420p', '-f', 'null', '-'],
+                            timeout=60)
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            if tried.returncode == 0:
+                _gpu_encoder[0] = choice
+                break
+    return _gpu_encoder[0]
+
+
 def encode(source, target, fps, frames=None, fade=0.0, thumb=None, thumb_seconds=0.0, total=None, cancel=None):
     """Re-encode (optionally only the first `frames` frames) with: the thumbnail picture shown for the first
     `thumb_seconds` (sound keeps playing), a fade-out over the last `fade` seconds, and the thumbnail as the
@@ -207,16 +232,21 @@ def encode(source, target, fps, frames=None, fade=0.0, thumb=None, thumb_seconds
             '-i', str(source), *(['-i', str(thumb)] if thumb else []), '-filter_complex', ';'.join(chain),
             '-map', '[v]', '-map', '0:a?', *(['-af', f'afade=t=out:st={start:.6f}:d={fade:.6f}'] if fade > 0 else []),
             *(['-frames:v:0', str(frames), '-t', f'{seconds:.6f}'] if frames else []),
-            '-c:v:0', 'libx264', '-preset', 'medium', '-crf', '16', '-pix_fmt', 'yuv420p',
-            '-c:a', 'aac', '-b:a', '320k', '-ar', '48000']
+            '-c:v:0', 'ENCODER', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '320k', '-ar', '48000']
     if thumb:
         args += ['-map', '1:v', '-c:v:1', 'mjpeg', '-q:v:1', '2', '-disposition:v:1', 'attached_pic']
-    # A whole-timeline clip can be hours long; allow well beyond real time before calling FFmpeg stuck.
-    try:
-        result = run(args + ['-movflags', '+faststart', str(target)], timeout=max(3600, seconds * 4), cancel=cancel)
-    except Cancelled:
-        Path(target).unlink(missing_ok=True)
-        raise
+    args += ['-movflags', '+faststart', str(target)]
+    at = args.index('ENCODER')
+    # On the graphics card if asked and possible; the processor encoder is also the fallback if that fails.
+    for encoder in ([gpu_encoder()] if use_gpu and gpu_encoder() else []) + [CPU_ENCODER]:
+        # A whole-timeline clip can be hours long; allow well beyond real time before calling FFmpeg stuck.
+        try:
+            result = run(args[:at] + encoder + args[at + 1:], timeout=max(3600, seconds * 4), cancel=cancel)
+        except Cancelled:
+            Path(target).unlink(missing_ok=True)
+            raise
+        if result.returncode == 0:
+            break
     if result.returncode:
         Path(target).unlink(missing_ok=True)
         raise ValueError(f'Could not make {Path(target).name}:\n{result.stderr[-800:]}')

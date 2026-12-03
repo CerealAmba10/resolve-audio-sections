@@ -188,8 +188,17 @@ class Editor:
         self.folder.trace_add('write', lambda *a: self.refresh_table())
         self.whole = tk.BooleanVar(value=self.settings.get('whole', False))
         self.whole_section = {}
-        ttk.Checkbutton(out, text='Also render the whole timeline as one clip', variable=self.whole,
-                        command=self.refresh_table).grid(row=2, column=0, columnspan=3, sticky='w', pady=(6, 0))
+        self.whole_teaser = tk.BooleanVar(value=self.settings.get('whole_teaser', False))
+        extras = ttk.Frame(out)
+        extras.grid(row=2, column=0, columnspan=3, sticky='w', pady=(6, 0))
+        ttk.Checkbutton(extras, text='Also render the whole timeline as one clip', variable=self.whole,
+                        command=self.refresh_table).pack(anchor='w')
+        self.whole_teaser_box = ttk.Checkbutton(extras, text='and make a teaser of it too', variable=self.whole_teaser,
+                                                command=self.refresh_table)
+        self.whole_teaser_box.pack(anchor='w', padx=(20, 0))
+        self.gpu = tk.BooleanVar(value=self.settings.get('gpu', False))
+        ttk.Checkbutton(extras, text='Use the graphics card for teasers and thumbnails (faster)',
+                        variable=self.gpu).pack(anchor='w')
         self.summary = tk.StringVar(value='Scanning audio…')
         ttk.Label(out, textvariable=self.summary, wraplength=300).grid(row=3, column=0, columnspan=3, sticky='w', pady=(8, 8))
         buttons = ttk.Frame(out)
@@ -585,7 +594,9 @@ class Editor:
         chosen = self.included()
         total = sum(s['end'] - s['start'] for s in chosen)
         plural = '' if len(chosen) == 1 else 's'
-        whole = f' Plus "{self.stem.get().strip()} full" (+ fullT), the whole timeline.' if self.whole.get() else ''
+        self.whole_teaser_box.state(['!disabled'] if self.whole.get() else ['disabled'])
+        whole = f' Plus "{self.stem.get().strip()} full"{" (+ fullT)" if self.whole_teaser.get() else ""}, the whole ' \
+            'timeline.' if self.whole.get() else ''
         self.summary.set(f'{len(chosen)} clip{plural} + {len(chosen)} teaser{plural} · {clock(total)} total.{whole} '
                          f'Double-click a row to skip or include it.' if self.sections else 'No sound found on the primary tracks yet.')
         count = len(chosen) + self.whole.get()
@@ -793,6 +804,7 @@ class Editor:
         sections = self.included()
         if self.whole.get() and action != 'cuts':
             name, extra = f'{stem} full', 1
+            with_teaser = bool(self.whole_teaser.get())
             while any((folder / (output + '.mp4')).exists() for output in (name, name + 'T')):
                 extra += 1
                 name = f'{stem} full {extra}'
@@ -803,6 +815,7 @@ class Editor:
                 first, last = 0, self.timeline['end'] - self.timeline['start'] - 1
             base = self.target['start'] if self.target else self.timeline['start']
             jobs.append(dict(name=name, teaser=name + 'T', mark_in=base + first, mark_out=base + last, whole=True,
+                             skip_teaser=not with_teaser,
                              frames=last - first + 1, first=first, last=last, thumb_seconds=self.thumb_default(),
                              teaser_frames=min(teaser_frames, last - first + 1), start=0.0, end=self.duration))
             sections.append(self.whole_section)
@@ -888,12 +901,12 @@ class Editor:
         roles = dict(self.settings.get('roles', {}))
         roles.update({t['name'] or f"A{t['index']}": t['role'].get() for t in self.tracks})
         self.settings.update({key: self.setting(key) for key in d.DEFAULTS}, roles=roles, pauses=self.pauses.get(),
-                             whole=self.whole.get())
+                             whole=self.whole.get(), whole_teaser=self.whole_teaser.get(), gpu=self.gpu.get())
         self.cancel.set()
         self.win.destroy()
         self.on_render(dict(stem=stem, output=str(folder), fps=str(self.fps), teaser_frames=teaser_frames,
                             thumb=thumb,
-                            fade=self.setting('fade'), clip_fade=self.setting('clip_fade'), jobs=jobs,
+                            fade=self.setting('fade'), clip_fade=self.setting('clip_fade'), jobs=jobs, gpu=bool(self.gpu.get()),
                             timeline=self.target['name'] if self.target else None,
                             tracks={t['label']: dict(role=t['role'].get(), threshold=self.threshold(t))
                                     for t in self.tracks}))

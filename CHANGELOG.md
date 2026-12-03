@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.27
+
+- The whole-timeline clip no longer gets a teaser unless you tick "and make a teaser of it too" under Also render
+  the whole timeline as one clip (off by default).
+- Use the graphics card for teasers and thumbnails (off by default, under Output): encodes on an NVIDIA, AMD or
+  Intel graphics card when one works, and falls back to the processor when none does or an encode fails.
+  log.txt records which was used.
+
 ## 1.26
 
 - Random colour: a Random button beside Fill and Outline in the thumbnail editor gives the selected text a

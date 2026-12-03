@@ -18,6 +18,7 @@ from pathlib import Path
 from tkinter import messagebox, ttk
 
 import detection as d
+import media
 import theme
 from editor import Editor
 import updater
@@ -141,12 +142,14 @@ def _finish_clip(batch, job, full, frames, fps, output, thumb, seconds, folder, 
         fonts = dict(font_path=thumb.get('title_font') or None, label_font=thumb.get('label_font') or None,
                      layout=layout, logo=thumb.get('logo') or None, character=job.get('character') or None)
         background = job.get('background') or thumb['background']
-        render_thumbnail(background, job.get('title', ''), label, width, height, **fonts).save(teaser_thumb)
+        if not job.get('skip_teaser'):
+            render_thumbnail(background, job.get('title', ''), label, width, height, **fonts).save(teaser_thumb)
         render_thumbnail(background, job.get('title', ''), label if thumb.get('full_label') or job.get('whole') else '',
                          width, height, **fonts).save(full_thumb)
     teaser = output / (job['teaser'] + '.mp4')
-    make_teaser(full, teaser, job.get('teaser_frames', batch['teaser_frames']), fps, batch['fade'], teaser_thumb, seconds,
-                cancel=cancel)
+    if not job.get('skip_teaser'):      # the whole-timeline clip only gets a teaser when asked
+        make_teaser(full, teaser, job.get('teaser_frames', batch['teaser_frames']), fps, batch['fade'], teaser_thumb, seconds,
+                    cancel=cancel)
     # After the teaser, so the teaser is cut from the untouched clip.
     try:
         finish_full(full, frames or job['frames'], fps, batch.get('clip_fade', 0), full_thumb, seconds, cancel=cancel)
@@ -319,7 +322,8 @@ class Worker:
                 return None
             output = Path(batch['output'])
             render = [j for j in batch['jobs'] if not clip_complete(output / (j['name'] + '.mp4'), j['frames'])]
-            finish = [j for j in batch['jobs'] if j not in render and not (output / (j['teaser'] + '.mp4')).exists()]
+            finish = [j for j in batch['jobs'] if j not in render and not j.get('skip_teaser')
+                      and not (output / (j['teaser'] + '.mp4')).exists()]
             return (path, saved, render, finish) if render or finish else None
         return None
 
@@ -435,6 +439,7 @@ class Worker:
         """Queue the batch in Resolve and finish its clips; `render` limits what Resolve renders (a resumed batch whose
         other clips only need their teasers)."""
         self.batch, self.editor, self.stage = batch, None, 'rendering'
+        media.use_gpu = bool(batch.get('gpu'))
         if batch.get('thumb'):
             # Next "TEASER: N" numbers for this timeline, and one title per clip pair from the titles file.
             counts = self.settings.setdefault('teaser_counts', {})
@@ -470,6 +475,8 @@ class Worker:
             self.finished_names.update(j['name'] for j in batch['jobs'])
             self.end_render()
             return
+        if media.use_gpu:
+            log(self.home, f"graphics card encoding: {(media.gpu_encoder() or ['not available, using the processor'])[0]}")
         log(self.home, f"render requested: {', '.join(j['name'] for j in jobs)} from "
             f"{batch.get('timeline') or self.request['timeline']['name']} -> {batch['output']}")
         self.show('Rendering your clips', f'Queuing {len(jobs)} clips in Resolve…')
@@ -594,14 +601,15 @@ class Worker:
                 if self.stage != 'teasers':
                     continue          # the worker was stopped because Resolve failed; that is already shown
                 count = len(self.batch['jobs'])
-                log(self.home, f"done: {count} clips, teasers {', '.join(j['teaser'] for j in self.batch['jobs'])}"
+                teasers = [j['teaser'] for j in self.batch['jobs'] if not j.get('skip_teaser')]
+                log(self.home, f"done: {count} clips, teasers {', '.join(teasers)}"
                     + (f" (warnings: {' '.join(value)})" if value else ''))
                 note = ('\n\nCheck: ' + ' '.join(value) if value else '') + \
                     (f'\n\nResolve: {self.render_problem}' if self.render_problem else '') + \
                     ('\n\nRun Audio Sections again on this timeline to render the rest.'
                      if any(w.endswith('not rendered') for w in value) else '')
                 title = 'Stopped' if self.cancel.is_set() else 'Finished with problems' if value else 'All done'
-                self.done(title, f'{count} clips and {count} teasers saved.{note}' if title == 'All done' else
+                self.done(title, f'{count} clips and {len(teasers)} teasers saved.{note}' if title == 'All done' else
                           f'{count - len(value)} of {count} clips finished.{note}', self.batch['output'])
             else:
                 log(self.home, f'error: {value}')
