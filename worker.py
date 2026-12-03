@@ -696,7 +696,7 @@ class Worker:
         if result and result_key(result) != self.result_seen:
             self.result_seen = result_key(result)
             mine = result.get('id') == self.seen
-            if result['status'] in ('cuts_ready', 'pieces', 'undone', 'command_error') and mine and self.stage == 'editing':
+            if result['status'] in ('cuts_ready', 'pieces', 'undone', 'reel_ready', 'command_error') and mine and self.stage == 'editing':
                 self.reply(result)
             elif result['status'] == 'error' and self.stage != 'teasers':
                 log(self.home, f"Resolve error: {result.get('message', '')}")

@@ -283,9 +283,10 @@ def duration(path):
         return None
 
 
-def make_reel(clips, target, fade=0.5, cancel=None, gpu=False):
+def make_reel(clips, target, fade=0.5, cancel=None, gpu=False, lead_in=False):
     """Join clips back to back into one video: each fades out to black and silence over `fade` seconds and the next
-    fades in. All are fitted to the first clip's size and frame rate; a clip without sound gets silence."""
+    fades in (the first too with `lead_in`). All are fitted to the first clip's size and frame rate; a clip
+    without sound gets silence."""
     clips = [Path(clip) for clip in clips]
     lengths = [duration(clip) for clip in clips]
     if not all(lengths):
@@ -297,12 +298,12 @@ def make_reel(clips, target, fade=0.5, cancel=None, gpu=False):
     for n, (clip, length) in enumerate(zip(clips, lengths)):
         inputs += ['-i', str(clip)]
         soft = min(fade, length / 2)
-        fades = ([f'fade=t=in:st=0:d={soft:.3f}'] if n and soft else []) + \
+        fades = ([f'fade=t=in:st=0:d={soft:.3f}'] if (n or lead_in) and soft else []) + \
             ([f'fade=t=out:st={length - soft:.3f}:d={soft:.3f}'] if soft else [])
         chain.append(f'[{n}:v:0]scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,'
                      f'setsar=1,fps={rate},format=yuv420p' + ''.join(',' + f for f in fades) + f'[v{n}]')
         sound = f'[{n}:a:0]' if audio_channels(clip) else f'aevalsrc=0:d={length:.3f}[q{n}];[q{n}]'
-        afades = ([f'afade=t=in:st=0:d={soft:.3f}'] if n and soft else []) + \
+        afades = ([f'afade=t=in:st=0:d={soft:.3f}'] if (n or lead_in) and soft else []) + \
             ([f'afade=t=out:st={length - soft:.3f}:d={soft:.3f}'] if soft else [])
         chain.append(f'{sound}aresample=48000,aformat=channel_layouts=stereo' + ''.join(',' + f for f in afades) + f'[a{n}]')
         joined += f'[v{n}][a{n}]'

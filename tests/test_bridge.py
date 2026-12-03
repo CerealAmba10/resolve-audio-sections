@@ -94,6 +94,12 @@ pool.AddSubFolder = function(self, root, name)
 pool.GetCurrentFolder = function() return 'previous' end
 pool.SetCurrentFolder = function() return true end
 pool.ImportMedia = function(self, paths) local m = media_at(paths[1]); m.still = true; table.insert(imported, m); return {m} end
+function reel_maker(self, name, clips)
+    reel_made = {}
+    for _, clip in ipairs(clips) do table.insert(reel_made, clip:GetClipProperty()['File Path']) end
+    table.insert(timelines, {GetName=function() return name end})
+    return true
+end
 project.GetMediaPool = function() return pool end
 project.GetTimelineCount = function() return #timelines end
 project.GetTimelineByIndex = function(self, i) return timelines[i] end
@@ -179,6 +185,24 @@ class BridgeTest(unittest.TestCase):
         g, result = self.run_bridge(respond)
         self.assertEqual(result['status'], 'error')
         self.assertIn('changed after it was queued', result['message'])
+        self.assertEqual(len(g.jobs), 0)
+
+    def test_reel_becomes_a_new_timeline_in_the_order_given(self):
+        results = []
+        def respond(home, request, g):
+            g.pool.CreateTimelineFromClips = g.reel_maker
+            result = g.prefs['Global.AudioSectionsResultV1']
+            result = result and json.loads(base64.b64decode(result))
+            if not results:
+                results.append(None)
+                write_state(home, request['id'], 'ready', seq=1, action='reel', name='Edit (cuts)',
+                            files=['C:/reel/01 a 3T.mp4', 'C:/reel/02 a 1T.mp4'])
+            elif result and result.get('status') == 'reel_ready':
+                results.append(result)
+                write_state(home, request['id'], 'cancelled')
+        g, _ = self.run_bridge(respond)
+        self.assertEqual(results[-1]['timeline'], 'Edit (cuts) 2')            # the name was taken, so it is numbered
+        self.assertEqual(list(g.reel_made.values()), ['C:/reel/01 a 3T.mp4', 'C:/reel/02 a 1T.mp4'])
         self.assertEqual(len(g.jobs), 0)
 
     def test_cancel_in_editor_queues_nothing(self):

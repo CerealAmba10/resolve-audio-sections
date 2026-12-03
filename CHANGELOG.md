@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.35
+
+- Teaser reel: Open as timeline in Resolve puts the chosen teasers, in your order and with their fades, on a new
+  timeline to review before exporting. Its clips are kept in a "… timeline parts" folder beside the teasers and in
+  an "Audio Sections reels" bin. Make reel still makes the finished video directly.
+- Teaser reel: Shuffle puts the reel's teasers in a random order.
+- Teaser reel: Teasers from chooses which of the project's timelines to pick from (each with the name and
+  folder it was rendered to), or Other folder… for any folder. A reel can mix teasers from several.
+
 ## 1.34
 
 - Teaser reel: the Teaser reel… button under Output lists the finished teasers of the output folder. Add them by

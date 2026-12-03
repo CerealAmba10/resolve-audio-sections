@@ -123,12 +123,12 @@ end
 -- Pieces are plain media: effects and transforms on the source items are not copied.
 -- A still image only has one source frame, so pieces cut from it collapse to one frame. The helper
 -- turns each still into a video of its item's length; import it once into an "Audio Sections stills" bin.
-local function still_media(pool, path)
+local function bin_media(pool, path, bin_name)
     local root, bin = pool:GetRootFolder(), nil
     for _, folder in ipairs(root:GetSubFolderList() or {}) do
-        if folder:GetName() == 'Audio Sections stills' then bin = folder end
+        if folder:GetName() == bin_name then bin = folder end
     end
-    bin = bin or assert(pool:AddSubFolder(root, 'Audio Sections stills'), 'Could not create the stills bin.')
+    bin = bin or assert(pool:AddSubFolder(root, bin_name), 'Could not create the "' .. bin_name .. '" bin.')
     local wanted = path:gsub('\\', '/'):lower()
     for _, clip in ipairs(bin:GetClipList() or {}) do
         if tostring(clip:GetClipProperty()['File Path']):gsub('\\', '/'):lower() == wanted then return clip end
@@ -139,6 +139,8 @@ local function still_media(pool, path)
     if previous then pool:SetCurrentFolder(previous) end
     return assert(imported and imported[1], 'Could not import ' .. path)
 end
+
+local function still_media(pool, path) return bin_media(pool, path, 'Audio Sections stills') end
 
 local function build_cuts(p, source, clips, teaser, stills)
     local pool = p:GetMediaPool()
@@ -295,6 +297,19 @@ local function run()
                     local name = build_cuts(p, timeline, state.clips, state.teaser, state.stills)
                     return {status = 'cuts_ready', timeline = name, start = find(name):GetStartFrame(),
                         message = 'Made "' .. name .. '".'}
+                end
+                if state.action == 'reel' then
+                    -- A teaser reel to review: the helper's clips (fades already in them) back to back on a new timeline.
+                    local pool, clips = p:GetMediaPool(), {}
+                    for _, path in ipairs(state.files) do clips[#clips + 1] = bin_media(pool, path, 'Audio Sections reels') end
+                    local name, n = state.name, 1
+                    while find(name) do
+                        n = n + 1
+                        name = state.name .. ' ' .. n
+                    end
+                    assert(pool:CreateTimelineFromClips(name, clips), 'Could not create the timeline "' .. name .. '".')
+                    return {status = 'reel_ready', timeline = name,
+                        message = 'Made the timeline "' .. name .. '" with ' .. #clips .. ' teasers.'}
                 end
                 local cuts = assert(find(state.timeline), 'Timeline "' .. tostring(state.timeline) .. '" was not found.')
                 if state.action == 'undo' then

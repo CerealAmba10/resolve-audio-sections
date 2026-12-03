@@ -630,12 +630,21 @@ class Editor:
     def open_reel(self):
         """Join finished teasers of the output folder into one reel (they exist once a batch has been rendered)."""
         from reel import ReelWindow, teasers_in
-        folder = Path(self.folder.get().strip())
-        if not teasers_in(folder):
+        folder, stem = Path(self.folder.get().strip()), self.stem.get().strip()
+        # This timeline first, then the project's other timelines, each with the name and folder it was rendered to.
+        project = (self.request.get('project_id') or self.request.get('project') or '') + '|'
+        sources = [(f"{self.request['timeline']['name']} (this timeline)", str(folder), stem)] + [
+            (key[len(project):], saved['output'], saved['stem']) for key, saved in self.settings.get('timelines', {}).items()
+            if key.startswith(project) and (saved['output'], saved['stem']) != (str(folder), stem)]
+        sources = sorted(sources, key=lambda source: not teasers_in(source[1], source[2]))      # ones with teasers first
+        if not teasers_in(sources[0][1], sources[0][2]):
             return messagebox.showinfo('Teaser reel', f'There are no finished teasers in\n{folder}\n\nA reel is made from '
                                        'teasers that are already rendered. Render first, or choose their folder under '
                                        'Folder.', parent=self.win)
-        ReelWindow(self.win, folder, self.stem.get().strip(), gpu=bool(self.gpu.get()))
+        folder, stem = Path(sources[0][1]), sources[0][2]
+        self.reel_window = ReelWindow(self.win, folder, stem, gpu=bool(self.gpu.get()), sources=sources,
+                                      to_resolve=self.send and (lambda files, name: self.send(dict(
+                                          action='reel', name=name, files=[Path(f).as_posix() for f in files]))))
 
     def show_queue(self):
         if self.waiting:
@@ -1134,6 +1143,12 @@ class Editor:
             self.cuts_name = result['timeline']
             self.status.set(f'Made "{self.cuts_name}" in Resolve. Edit it there (blade to cut, delete a through edit '
                             'to merge, delete a piece to skip it), then click Load edits from Resolve.')
+        elif result['status'] == 'reel_ready':
+            self.status.set(result.get('message', '') + ' Review it in Resolve; it is open now.')
+            window = getattr(self, 'reel_window', None)
+            if window and window.win.winfo_exists():
+                window.status.set(f'"{result["timeline"]}" is open in Resolve for review. Render it from Resolve\'s Deliver '
+                                  'page, or come back and click Make reel.')
         elif result['status'] == 'undone':
             if result.get('ended'):          # the window was opened on that cuts timeline: nothing left to render
                 return self.close_quietly()

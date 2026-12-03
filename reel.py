@@ -1,11 +1,13 @@
 """Teaser reel: pick finished teasers by number, put them in order, and join them into one video where each
 fades out and the next fades in."""
 import os
+import random
 import re
 import threading
+import time
 import tkinter as tk
 from pathlib import Path
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
 import media
 import theme
@@ -38,8 +40,11 @@ def numbers(text):
 
 
 class ReelWindow:
-    def __init__(self, master, folder, stem, gpu=False):
-        self.folder, self.stem, self.gpu = Path(folder), stem, gpu
+    def __init__(self, master, folder, stem, gpu=False, to_resolve=None, sources=()):
+        """`to_resolve(files, name)` asks the waiting Resolve script to put the reel's clips on a new timeline.
+        `sources` are the project's timelines to pick teasers from: (label, folder, file name) each."""
+        self.folder, self.stem, self.gpu, self.to_resolve = Path(folder), stem, gpu, to_resolve
+        self.sources = list(sources) or [('This timeline', str(folder), stem)]
         self.found = teasers_in(folder, stem) or teasers_in(folder)
         self.order, self.cancel, self.result = [], threading.Event(), None
         self.win = tk.Toplevel(master)
@@ -48,9 +53,17 @@ class ReelWindow:
         self.win.protocol('WM_DELETE_WINDOW', self.close)
         body = ttk.Frame(self.win, padding=14)
         body.pack(fill='both', expand=True)
-        ttk.Label(body, text=f'{len(self.found)} teasers in {self.folder}. Add the ones you want, put them in order, '
-                  'then make the reel: each fades out and the next fades in.', wraplength=640).grid(
-            row=0, column=0, columnspan=3, sticky='w', pady=(0, 8))
+        top = ttk.Frame(body)
+        top.grid(row=0, column=0, columnspan=3, sticky='ew', pady=(0, 8))
+        ttk.Label(top, text='Teasers from').pack(side='left')
+        self.source = ttk.Combobox(top, state='readonly', width=44, values=[label for label, _, _ in self.sources])
+        self.source.current(0)
+        self.source.pack(side='left', padx=6)
+        self.source.bind('<<ComboboxSelected>>', lambda e: self.use(*self.sources[self.source.current()][1:]))
+        ttk.Button(top, text='Other folder…', command=self.browse).pack(side='left')
+        self.where = tk.StringVar()
+        ttk.Label(body, textvariable=self.where, wraplength=640, foreground='#7c808a').grid(
+            row=6, column=0, columnspan=3, sticky='w', pady=(8, 0))
 
         ttk.Label(body, text='Teasers').grid(row=1, column=0, sticky='w')
         ttk.Label(body, text='Reel, in this order').grid(row=1, column=2, sticky='w')
@@ -58,14 +71,12 @@ class ReelWindow:
         self.all.grid(row=2, column=0, sticky='nsew')
         self.reel = tk.Listbox(body, selectmode='extended', width=38, height=16, exportselection=False)
         self.reel.grid(row=2, column=2, sticky='nsew')
-        for path in self.found:
-            self.all.insert('end', path.stem)
         self.all.bind('<Double-Button-1>', lambda e: self.add())
         self.reel.bind('<Double-Button-1>', lambda e: self.play(self.reel))
         middle = ttk.Frame(body)
         middle.grid(row=2, column=1, padx=10)
         for text, command in (('Add →', self.add), ('← Remove', self.remove), ('Move up', lambda: self.move(-1)),
-                              ('Move down', lambda: self.move(1)), ('Play teaser', self.play)):
+                              ('Move down', lambda: self.move(1)), ('Shuffle', self.shuffle), ('Play teaser', self.play)):
             ttk.Button(middle, text=text, width=12, command=command).pack(pady=3)
 
         by_number = ttk.Frame(body)
@@ -84,6 +95,7 @@ class ReelWindow:
         ttk.Spinbox(options, textvariable=self.fade, from_=0, to=5, increment=0.25, width=6).pack(side='left', padx=6)
         ttk.Label(options, text='File name').pack(side='left', padx=(16, 0))
         self.name = tk.StringVar(value=f'{stem or "Teaser"} reel')
+        self.use(folder, stem)
         ttk.Entry(options, textvariable=self.name, width=26).pack(side='left', padx=6)
 
         bottom = ttk.Frame(body)
@@ -92,6 +104,9 @@ class ReelWindow:
         ttk.Label(bottom, textvariable=self.status, wraplength=420).pack(side='left')
         self.make_button = ttk.Button(bottom, text='Make reel', command=self.make)
         self.make_button.pack(side='right')
+        self.timeline_button = ttk.Button(bottom, text='Open as timeline in Resolve', command=lambda: self.make(timeline=True))
+        if to_resolve:
+            self.timeline_button.pack(side='right', padx=(0, 8))
         ttk.Button(bottom, text='Close', command=self.close).pack(side='right', padx=(0, 8))
         theme.window(self.win)
         self.win.update_idletasks()
@@ -100,6 +115,25 @@ class ReelWindow:
         self.poll()
 
     # ---------- choosing and ordering ----------
+    def use(self, folder, stem):
+        """List another timeline's (or folder's) teasers. The reel keeps what is already in it, so a reel can mix
+        timelines; it is saved in the folder shown here."""
+        named = self.name.get() == f'{self.stem or "Teaser"} reel'
+        self.folder, self.stem = Path(folder), stem
+        self.found = teasers_in(folder, stem) or teasers_in(folder)
+        self.all.delete(0, 'end')
+        for path in self.found:
+            self.all.insert('end', path.stem)
+        if named:
+            self.name.set(f'{stem or "Teaser"} reel')
+        self.where.set(f'{len(self.found)} teasers in {self.folder}. The reel is saved there.')
+
+    def browse(self):
+        folder = filedialog.askdirectory(parent=self.win, initialdir=str(self.folder), title='Folder with teasers')
+        if folder:
+            self.source.set(folder)
+            self.use(folder, '')
+
     def show(self, select=()):
         self.reel.delete(0, 'end')
         for n, path in enumerate(self.order, 1):
@@ -140,6 +174,10 @@ class ReelWindow:
             self.order[i], self.order[i + step] = self.order[i + step], self.order[i]
         self.show([i + step for i in chosen])
 
+    def shuffle(self):
+        random.shuffle(self.order)
+        self.show()
+
     def play(self, box=None):
         """Open the selected teaser in the computer's media player to check it."""
         for source, paths in ((self.reel, self.order), (self.all, self.found)):
@@ -148,25 +186,37 @@ class ReelWindow:
         self.status.set('Select a teaser first.')
 
     # ---------- making ----------
-    def make(self):
+    def make(self, timeline=False):
+        """Make the reel as one video, or (timeline) as a timeline in Resolve to review first: each teaser is saved
+        again with its fades in it, since Resolve's scripting cannot add fades, and those are placed back to back."""
         name = self.name.get().strip()
         if len(self.order) < 2:
             return messagebox.showerror('Teaser reel', 'Add at least two teasers to the reel.', parent=self.win)
         if not name or any(ch in name for ch in '\\/:*?"<>|'):
             return messagebox.showerror('Teaser reel', 'Enter a file name without \\ / : * ? " < > |', parent=self.win)
         target = self.folder / (name + '.mp4')
-        if target.exists():
+        if target.exists() and not timeline:
             return messagebox.showerror('Teaser reel', f'{target.name} already exists in that folder.', parent=self.win)
         try:
             fade = max(0.0, float(self.fade.get()))
         except (tk.TclError, ValueError):
             fade = 0.5
         self.make_button.state(['disabled'])
-        self.status.set(f'Making {target.name} from {len(self.order)} teasers…')
+        self.timeline_button.state(['disabled'])
+        self.status.set(f'Preparing {len(self.order)} teasers for the Resolve timeline…' if timeline else
+                        f'Making {target.name} from {len(self.order)} teasers…')
         clips = list(self.order)
 
         def work():
             try:
+                if timeline:
+                    parts = self.folder / f"{name} timeline parts {time.strftime('%H%M%S')}"
+                    parts.mkdir(parents=True, exist_ok=True)
+                    files = [parts / f'{n:02d} {clip.stem}.mp4' for n, clip in enumerate(clips, 1)]
+                    for n, (clip, part) in enumerate(zip(clips, files)):
+                        media.make_reel([clip], part, fade, cancel=self.cancel, gpu=self.gpu, lead_in=n > 0)
+                    self.result = ('timeline', (files, name))
+                    return
                 media.make_reel(clips, target, fade, cancel=self.cancel, gpu=self.gpu)
                 self.result = ('done', target)
             except media.Cancelled:
@@ -182,7 +232,11 @@ class ReelWindow:
             kind, value = self.result
             self.result = None
             self.make_button.state(['!disabled'])
-            if kind == 'done':
+            self.timeline_button.state(['!disabled'])
+            if kind == 'timeline':
+                self.status.set('Asking Resolve to build the timeline…')
+                self.to_resolve(*value)
+            elif kind == 'done':
                 self.status.set(f'Saved {value.name}.')
                 if messagebox.askyesno('Teaser reel', f'{value.name} is ready.\n\nPlay it now?', parent=self.win):
                     os.startfile(value)
