@@ -52,6 +52,29 @@ class ThumbnailTest(unittest.TestCase):
             self.assertEqual(max(red, green, blue), 255)            # full brightness: no browns or dark tones
             self.assertLessEqual(min(red, green, blue), 64)         # saturated: no greys or pastels
 
+    @unittest.skipUnless(shutil.which('ffmpeg'), 'needs ffmpeg on PATH')
+    def test_reel_joins_teasers_with_fades_between_them(self):
+        import reel
+        clips = []
+        for n, colour in ((3, 'red'), (12, 'blue')):
+            clips.append(self.folder / f'show {n}T.mp4')
+            subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', f'color={colour}:s=320x180:r=24:d=2', '-f', 'lavfi',
+                            '-i', 'sine=frequency=440:duration=2', '-c:v', 'libx264', '-c:a', 'aac', str(clips[-1])], check=True)
+        (self.folder / 'show fullT.mp4').write_bytes(b'')
+        self.assertEqual([p.name for p in reel.teasers_in(self.folder, 'show')], ['show 3T.mp4', 'show 12T.mp4'])
+        self.assertEqual(reel.numbers('12, 3 5-7 9-8'), [12, 3, 5, 6, 7, 9, 8])
+        target = self.folder / 'show reel.mp4'
+        media.make_reel([clips[1], clips[0]], target, 0.5)                  # blue first, then red
+        self.assertAlmostEqual(media.duration(target), 4.0, delta=0.2)
+        frames = {}
+        for t in (1.0, 2.0, 3.0):
+            subprocess.run(['ffmpeg', '-v', 'error', '-y', '-ss', str(t), '-i', str(target), '-frames:v', '1',
+                            str(self.folder / 'f.png')], check=True)
+            frames[t] = Image.open(self.folder / 'f.png').convert('RGB').getpixel((160, 90))
+        self.assertGreater(frames[1.0][2], 150)                             # blue clip
+        self.assertLess(max(frames[2.0]), 60)                               # black where one fades out and the next in
+        self.assertGreater(frames[3.0][0], 150)                             # red clip
+
     def test_colours_filter_and_character(self):
         person = self.folder / 'person.png'
         cutout = Image.new('RGBA', (200, 400), (0, 0, 0, 0))

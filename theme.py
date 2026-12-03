@@ -47,6 +47,8 @@ def apply(root, on):
         for pattern, value in (('*Toplevel.background', c['bg']), ('*Canvas.background', c['bg']),
                                ('*Text.background', c['field']), ('*Text.foreground', c['text']),
                                ('*Text.insertBackground', c['text']), ('*TCombobox*Listbox.background', c['field']),
+                               ('*Listbox.background', c['field']), ('*Listbox.foreground', c['text']),
+                               ('*Listbox.selectBackground', c['accent']), ('*Listbox.selectForeground', '#000000'),
                                ('*TCombobox*Listbox.foreground', c['text'])):
             root.option_add(pattern, value)
     for widget in _all(root):
@@ -78,5 +80,7 @@ def _dress(widget):
     elif kind == 'Text':
         widget.configure(background=DARK['field'] if dark else 'SystemWindow', foreground=DARK['text'] if dark else 'SystemWindowText',
                          insertbackground=DARK['text'] if dark else 'SystemWindowText')
+    elif kind == 'Listbox':
+        widget.configure(background=DARK['field'] if dark else 'SystemWindow', foreground=DARK['text'] if dark else 'SystemWindowText')
     elif kind == 'Canvas' and str(widget.cget('background')) not in OWN_CANVAS:
         widget.configure(background=DARK['bg'] if dark else 'SystemButtonFace')

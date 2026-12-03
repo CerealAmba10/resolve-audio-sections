@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.34
+
+- Teaser reel: the Teaser reel… button under Output lists the finished teasers of the output folder. Add them by
+  double-click or by number (3, 7, 12-15), put them in order with Move up / Move down, play any of them in the
+  computer's media player to check it, and Make reel joins them into one video where each fades out and the next
+  fades in.
+
+## 1.33
+
+- Whole-timeline clip: a checkbox "and show its thumbnail as its whole video" under Also render the whole timeline
+  as one clip. The still-video check ticks it when the whole timeline is a still card; tick or untick it yourself
+  and your choice is kept.
+
 ## 1.32
 
 - The whole-timeline clip is checked for still video too: when the entire timeline is only a still card, the

@@ -201,6 +201,10 @@ class Editor:
         self.whole_teaser_box = ttk.Checkbutton(extras, text='and make a teaser of it too', variable=self.whole_teaser,
                                                 command=self.refresh_table)
         self.whole_teaser_box.pack(anchor='w', padx=(20, 0))
+        self.whole_all = tk.BooleanVar(value=False)
+        self.whole_all_box = ttk.Checkbutton(extras, text='and show its thumbnail as its whole video',
+                                             variable=self.whole_all, command=self.set_whole_all)
+        self.whole_all_box.pack(anchor='w', padx=(20, 0))
         self.gpu = tk.BooleanVar(value=self.settings.get('gpu', False))
         ttk.Checkbutton(extras, text='Use the graphics card for teasers and thumbnails (faster)',
                         variable=self.gpu).pack(anchor='w')
@@ -223,6 +227,7 @@ class Editor:
         line.grid(row=5, column=0, columnspan=3, sticky='ew', pady=(6, 0))
         self.queue_button = ttk.Button(line, text='Add to queue', state='disabled', command=lambda: self.render('queue'))
         self.queue_button.pack(side='right')
+        ttk.Button(line, text='Teaser reel…', command=self.open_reel).pack(side='right', padx=(0, 6))
         self.waiting = list(self.defaults.get('queue', []))
         self.queue_text = tk.StringVar()
         ttk.Label(line, textvariable=self.queue_text, wraplength=250, foreground=COLORS['dim']).pack(side='left')
@@ -398,6 +403,11 @@ class Editor:
             return section['end'] - section['start'] + 1.0
         return section.get('thumb', self.thumb_default())
 
+    def set_whole_all(self):
+        """The user decides for the whole-timeline clip; the automatic still-video check no longer changes it."""
+        self.whole_section.update(thumb_all=bool(self.whole_all.get()), thumb_auto=False, thumb_manual=True)
+        self.refresh_table()
+
     def set_clip_all(self):
         """The selected clip shows its thumbnail instead of its video from start to end (sound unchanged)."""
         if self.selected is not None and self.selected < len(self.sections):
@@ -447,7 +457,9 @@ class Editor:
     def show_still_clips(self):
         found, clips, whole = self.still_found
         self.still_found = None
-        self.whole_section.update(thumb_all=whole, thumb_auto=whole)
+        if not self.whole_section.get('thumb_manual'):          # a box the user set themselves is left alone
+            self.whole_section.update(thumb_all=whole, thumb_auto=whole)
+            self.whole_all.set(whole)
         self.still_button.state(['!disabled'])
         same = [(i, s['start'], s['end']) for i, s in enumerate(self.sections) if s['use'] and s['keep']] == clips
         action, self.after_still = self.after_still, None
@@ -615,6 +627,16 @@ class Editor:
             track['threshold'].set(track['auto'])
 
     # ---------- detection ----------
+    def open_reel(self):
+        """Join finished teasers of the output folder into one reel (they exist once a batch has been rendered)."""
+        from reel import ReelWindow, teasers_in
+        folder = Path(self.folder.get().strip())
+        if not teasers_in(folder):
+            return messagebox.showinfo('Teaser reel', f'There are no finished teasers in\n{folder}\n\nA reel is made from '
+                                       'teasers that are already rendered. Render first, or choose their folder under '
+                                       'Folder.', parent=self.win)
+        ReelWindow(self.win, folder, self.stem.get().strip(), gpu=bool(self.gpu.get()))
+
     def show_queue(self):
         if self.waiting:
             self.queue_text.set(f'In the queue ({len(self.waiting)}), rendered first when you click Render:\n' + '\n'.join(self.waiting))
@@ -716,7 +738,8 @@ class Editor:
         total = sum(s['end'] - s['start'] for s in chosen)
         plural = '' if len(chosen) == 1 else 's'
         self.whole_teaser_box.state(['!disabled'] if self.whole.get() else ['disabled'])
-        swapped = ' shown as its thumbnail (still video),' if self.whole_section.get('thumb_all') and self.thumb_settings() else ','
+        self.whole_all_box.state(['!disabled'] if self.whole.get() and self.thumb_settings() else ['disabled'])
+        swapped = ' shown as its thumbnail,' if self.whole_section.get('thumb_all') and self.thumb_settings() else ','
         whole = f' Plus "{self.stem.get().strip()} full"{" (+ fullT)" if self.whole_teaser.get() else ""}{swapped} the whole ' \
             'timeline.' if self.whole.get() else ''
         self.summary.set(f'{len(chosen)} clip{plural} + {len(chosen)} teaser{plural} · {clock(total)} total.{whole} '
@@ -955,7 +978,8 @@ class Editor:
             jobs.append(dict(name=name, teaser=name + 'T', mark_in=base + first, mark_out=base + last, whole=True,
                              skip_teaser=not with_teaser,
                              frames=last - first + 1, first=first, last=last,
-                             thumb_all='auto' if self.whole_section.get('thumb_all') else False,
+                             thumb_all=self.whole_section.get('thumb_all') and
+                             ('auto' if self.whole_section.get('thumb_auto') else True),
                              thumb_seconds=self.duration + 1.0 if self.whole_section.get('thumb_all') else self.thumb_default(),
                              teaser_frames=min(teaser_frames, last - first + 1), start=0.0, end=self.duration))
             sections.append(self.whole_section)

@@ -273,6 +273,56 @@ def tiny_frame(source, seconds):
     return result.stdout if len(result.stdout) == 576 else None
 
 
+def duration(path):
+    """Length of a media file in seconds, or None."""
+    result = run([tool('ffprobe'), '-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1', str(path)],
+                 timeout=60)
+    try:
+        return float(result.stdout.strip().splitlines()[0])
+    except (ValueError, IndexError):
+        return None
+
+
+def make_reel(clips, target, fade=0.5, cancel=None, gpu=False):
+    """Join clips back to back into one video: each fades out to black and silence over `fade` seconds and the next
+    fades in. All are fitted to the first clip's size and frame rate; a clip without sound gets silence."""
+    clips = [Path(clip) for clip in clips]
+    lengths = [duration(clip) for clip in clips]
+    if not all(lengths):
+        raise ValueError('Could not read ' + ', '.join(c.name for c, length in zip(clips, lengths) if not length) + '.')
+    width, height = video_size(clips[0])
+    rate = run([tool('ffprobe'), '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=r_frame_rate',
+                '-of', 'default=nw=1:nk=1', str(clips[0])], timeout=60).stdout.strip().splitlines()[0]
+    inputs, chain, joined = [], [], ''
+    for n, (clip, length) in enumerate(zip(clips, lengths)):
+        inputs += ['-i', str(clip)]
+        soft = min(fade, length / 2)
+        fades = ([f'fade=t=in:st=0:d={soft:.3f}'] if n and soft else []) + \
+            ([f'fade=t=out:st={length - soft:.3f}:d={soft:.3f}'] if soft else [])
+        chain.append(f'[{n}:v:0]scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,'
+                     f'setsar=1,fps={rate},format=yuv420p' + ''.join(',' + f for f in fades) + f'[v{n}]')
+        sound = f'[{n}:a:0]' if audio_channels(clip) else f'aevalsrc=0:d={length:.3f}[q{n}];[q{n}]'
+        afades = ([f'afade=t=in:st=0:d={soft:.3f}'] if n and soft else []) + \
+            ([f'afade=t=out:st={length - soft:.3f}:d={soft:.3f}'] if soft else [])
+        chain.append(f'{sound}aresample=48000,aformat=channel_layouts=stereo' + ''.join(',' + f for f in afades) + f'[a{n}]')
+        joined += f'[v{n}][a{n}]'
+    chain.append(f'{joined}concat=n={len(clips)}:v=1:a=1[v][a]')
+    args = [tool('ffmpeg'), '-hide_banner', '-nostdin', '-v', 'error', '-y', *inputs, '-filter_complex', ';'.join(chain),
+            '-map', '[v]', '-map', '[a]', '-c:v', 'ENCODER', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '320k',
+            '-movflags', '+faststart', str(target)]
+    at = args.index('ENCODER')
+    for encoder in ([gpu_encoder()] if gpu and gpu_encoder() else []) + [CPU_ENCODER]:
+        try:
+            result = run(args[:at] + encoder + args[at + 1:], timeout=max(3600, sum(lengths) * 4), cancel=cancel)
+        except Cancelled:
+            Path(target).unlink(missing_ok=True)
+            raise
+        if result.returncode == 0:
+            return
+    Path(target).unlink(missing_ok=True)
+    raise ValueError(f'Could not make {Path(target).name}:\n{result.stderr[-800:]}')
+
+
 def make_teaser(full, teaser, frames, fps, fade, thumb=None, thumb_seconds=0.0, cancel=None):
     """First `frames` frames of a rendered full clip, fading out at the end, with the thumbnail at the start."""
     if Path(teaser).exists():
