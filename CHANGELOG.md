@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.25
+
+- Thumbnail editor: Next character is now Random character. It picks another character picture at random,
+  never the one already shown.
+
 ## 1.24
 
 - The Auto button in the Audio tracks panel is no longer cut off in dark mode, and the level it found shows

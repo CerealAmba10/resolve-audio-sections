@@ -1,5 +1,6 @@
 """Thumbnail layout editor shown before rendering: drag, size, tilt and colour the title, TEASER label, logo and
 extra text in a large preview, tint the picture or swap it for a screencap, for the whole batch or one thumbnail."""
+import os
 import queue
 import random
 import threading
@@ -151,7 +152,7 @@ class ThumbnailReview:
         if thumb.get('titles'):
             ttk.Button(actions, text='New random title', command=self.random_title).pack(fill='x', pady=(0, 4))
         if len(thumb.get('characters') or []) > 1:
-            ttk.Button(actions, text='Next character', command=self.next_character).pack(fill='x', pady=(0, 4))
+            ttk.Button(actions, text='Random character', command=self.random_character).pack(fill='x', pady=(0, 4))
         ttk.Button(actions, text='Mirror this thumbnail', command=self.mirror).pack(fill='x')
         self.reset_button = ttk.Button(actions, text='Reset this one to the batch layout', command=self.reset)
         self.reset_button.pack(fill='x', pady=(4, 0))
@@ -236,10 +237,12 @@ class ThumbnailReview:
             self.words.tag_add('sel', '1.0', 'end-1c')
             self.words.mark_set('insert', 'end-1c')
 
-    def next_character(self):
-        characters, job = self.thumb['characters'], self.jobs[self.current]
-        at = characters.index(job['character']) if job.get('character') in characters else -1
-        job['character'] = characters[(at + 1) % len(characters)]
+    def random_character(self):
+        """Another character picture at random, never the one already shown."""
+        job = self.jobs[self.current]
+        shown = os.path.normcase(os.path.normpath(job.get('character') or ''))
+        others = [c for c in self.thumb['characters'] if os.path.normcase(os.path.normpath(c)) != shown]
+        job['character'] = random.choice(others or self.thumb['characters'])
         self.kind.set('character')
         self.show_controls()
         self.redraw([self.current])
