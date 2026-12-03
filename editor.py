@@ -13,7 +13,7 @@ import theme
 from updater import VERSION
 from media import STILL_TYPES, Cancelled, still_video, track_envelope
 from review import ThumbnailReview
-from thumbnail import layout_with
+from thumbnail import changed_at, layout_with
 
 ROLES = ('Primary', 'Background')
 RULER, CLIP_LANE, LANE = 22, 30, 58
@@ -454,7 +454,8 @@ class Editor:
                     + (frame - item['start']) / fps
                 points.append((t, item['path'], round(source, 3)))
             t += step
-        folder = self.home / 'screencaps' / hashlib.sha1(repr(points).encode()).hexdigest()[:16]
+        files = sorted({(path, changed_at(path)) for _, path, _ in points})       # a re-exported recording is grabbed again
+        folder = self.home / 'screencaps' / hashlib.sha1(repr((points, files)).encode()).hexdigest()[:16]
         return [(t, path, source, str(folder / f'{n:03d}.jpg')) for n, (t, path, source) in enumerate(points)]
 
     def main_source(self):
@@ -838,6 +839,12 @@ class Editor:
             # Titles and TEASER numbers are fixed now, so the review shows exactly what gets rendered. A clip keeps
             # the title and its own layout from an earlier Edit thumbnails.
             from thumbnail import deal_titles, load_titles
+            # An edited or different titles file deals every clip a title again.
+            titles_now = (thumb['titles'], changed_at(thumb['titles']))
+            if titles_now != getattr(self, 'titles_dealt', titles_now):
+                for section in self.sections + [self.whole_section]:
+                    section.pop('thumb_title', None)
+            self.titles_dealt = titles_now
             missing = sum(1 for s in sections if 'thumb_title' not in s)
             dealt = iter(deal_titles(load_titles(thumb['titles']), missing) if thumb['titles'] and missing else [])
             # Several backgrounds, character pictures or title colours: each clip gets one at random (all are used

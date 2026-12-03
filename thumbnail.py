@@ -159,6 +159,14 @@ MAX_TEXT_LINES = 10
 _blocks, _backgrounds = {}, {}
 
 
+def changed_at(path):
+    """When a file was last changed, so pictures and fonts edited on disk are drawn afresh instead of from the cache."""
+    try:
+        return os.stat(path).st_mtime_ns
+    except (OSError, TypeError, ValueError):
+        return 0
+
+
 def layout_with(layout=None, **changes):
     """A complete layout: defaults, overlaid with `layout`, then with per-element `changes`."""
     merged = {kind: dict(spec) for kind, spec in DEFAULT_LAYOUT.items()}
@@ -217,7 +225,8 @@ def _title_block(title, width, height, scale, font_path, fill=PINK, outline=WHIT
 
 def element_block(kind, spec, content, width, height, fonts):
     """One element drawn, sized and tilted, ready to paste centred on its position (cached apart from position)."""
-    key = (kind, content, round(spec['size'], 3), round(spec['angle'], 2), width, height, fonts,
+    stamps = (changed_at(content) if kind in ('logo', 'character') else 0, changed_at(fonts[0]), changed_at(fonts[1]))
+    key = (kind, content, stamps, round(spec['size'], 3), round(spec['angle'], 2), width, height, fonts,
            spec.get('fill'), spec.get('outline'), spec.get('flip'))
     if key in _blocks:
         return _blocks[key]
@@ -263,7 +272,7 @@ def compose(background, title, label, width, height, layout=None, logo=None, fon
     fonts = (font_path or find_font('title')[0], label_font or find_font('label')[0])
     layout = layout_with(layout)
     tint, strength = layout['filter']['color'], min(1.0, max(0.0, float(layout['filter']['strength'])))
-    key = (str(background), width, height, tint, strength)
+    key = (str(background), changed_at(background), width, height, tint, strength)
     if key not in _backgrounds:
         if len(_backgrounds) > 8:
             _backgrounds.clear()

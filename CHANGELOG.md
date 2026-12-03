@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.29
+
+- Files edited on disk are picked up without restarting: a changed background, character, logo or font is
+  redrawn, an edited titles file deals new titles, and a re-exported recording gets fresh screencaps.
+
 ## 1.28
 
 - Dark mode: windows no longer open white and then turn dark; they appear once they are fully drawn.
