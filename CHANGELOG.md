@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.31
+
+- Queue several timelines of one project: set a timeline up as usual and click Add to queue instead of Render,
+  then open the next timeline and run Audio Sections again. Render on the last one renders every queued
+  timeline first, each from its own timeline into its own folder with its own names, titles, thumbnails and
+  TEASER numbers. The window lists what is waiting; Clear queue empties it. A queued timeline that was edited
+  afterwards is refused with a message instead of being rendered wrong.
+- Each timeline remembers its own file name and folder. A second timeline in a project starts under its own
+  name, in its own folder beside the first one's.
+- Fix the waveform failing to draw when clips were ready before the window was shown.
+
 ## 1.30
 
 - Thumbnail as the whole video: select a clip and tick "Thumbnail as its whole video" to show its thumbnail instead

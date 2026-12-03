@@ -353,13 +353,25 @@ local function run()
     local format = p:GetCurrentRenderFormatAndCodec()
     assert(format and format.format == 'mp4' and tostring(format.codec):gsub('[^%w]', ''):upper() == 'H264',
         'The render preset must use MP4 / H.264.')
-    local settings = timeline:GetSettings() or {}
+    -- A job from the queue names its own timeline and folder; the others belong to the timeline just checked.
+    local shown = timeline:GetName()
     local function queue_job(job)
+        local from = timeline
+        if job.timeline then
+            from = assert(find(job.timeline), 'The queued timeline "' .. job.timeline .. '" was not found.')
+            assert(not job.t_start or (from:GetStartFrame() == job.t_start and from:GetEndFrame() == job.t_end),
+                '"' .. job.timeline .. '" changed after it was queued. Add it to the queue again.')
+        end
+        if from:GetName() ~= shown then
+            assert(p:SetCurrentTimeline(from), 'Could not open timeline ' .. from:GetName())
+            shown = from:GetName()
+        end
+        local settings = from:GetSettings() or {}
         assert(p:LoadRenderPreset(state.preset), 'Cannot load render preset.')
         assert(p:SetCurrentRenderMode(1), 'Cannot select single-clip rendering.')
         -- Native H.264 rejects named VideoQuality values; High comes from the saved preset.
         assert(p:SetRenderSettings({SelectAllFrames = false, MarkIn = job.mark_in, MarkOut = job.mark_out,
-            TargetDir = state.output, CustomName = job.name, UseUniqueFilenames = false,
+            TargetDir = job.output or state.output, CustomName = job.name, UseUniqueFilenames = false,
             ExportVideo = true, ExportAudio = true, NetworkOptimization = false,
             FormatWidth = tonumber(settings.timelineResolutionWidth),
             FormatHeight = tonumber(settings.timelineResolutionHeight)}), 'Cannot apply render settings for ' .. job.name)
@@ -398,7 +410,7 @@ local function run()
             counts[job_state] = (counts[job_state] or 0) + 1
             progress = progress + (tonumber(status.CompletionPercentage) or 0)
             if job_state == 'Complete' then
-                finished[#finished + 1] = state.jobs[n].name
+                finished[#finished + 1] = state.jobs[n].id or state.jobs[n].name
             elseif job_state == 'Failed' or job_state == 'Cancelled' then
                 failed = failed + 1
             else

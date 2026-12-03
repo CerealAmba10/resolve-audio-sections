@@ -59,7 +59,8 @@ project = {GetName=function() return 'P' end,
 resolve = {GetProjectManager=function() return {GetCurrentProject=function() return project end,
     SaveProject=function() return true end} end}
 appended, colors, linked, markers, video_tracks = {}, {}, {}, {}, 1
-timelines = {{GetName=function() return 'Edit (cuts)' end}}
+timelines = {{GetName=function() return 'Edit (cuts)' end, GetStartFrame=function() return 100 end,
+    GetEndFrame=function() return 500 end, GetSettings=function() return {timelineResolutionWidth='1280', timelineResolutionHeight='720'} end}}
 cut_items = {video={}, audio={}}
 cuts = {GetName=function() return created end, GetStartFrame=function() return 86400 end, GetEndFrame=function() return 90721 end,
     SetSettings=function() return true end, GetSettings=function() return {timelineResolutionWidth='1920', timelineResolutionHeight='1080'} end,
@@ -158,6 +159,27 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(g.stopped, 1)
         self.assertEqual(list(g.jobs.values()), ['job1', 'job2', 'job3', 'job4', 'job5'])    # v 1 and v 2 queued again
         self.assertEqual([s['CustomName'] for s in g.settings_log.values()][3:], ['v 1', 'v 2'])
+
+    def test_queued_timeline_renders_from_its_own_timeline_into_its_own_folder(self):
+        def respond(home, request, g):
+            write_state(home, request['id'], 'ready', preset='p', output='C:/out', jobs=[
+                dict(id='0', name='a 1', mark_in=100, mark_out=200, timeline='Edit (cuts)', t_start=100, t_end=500, output='C:/other'),
+                dict(id='1', name='b 1', mark_in=87000, mark_out=88199, output='C:/out')])
+        g, result = self.run_bridge(respond)
+        self.assertEqual(result['status'], 'complete', result)
+        log = [dict(s) for s in g.settings_log.values()]
+        self.assertEqual([(s['CustomName'], s['TargetDir'], s['FormatWidth']) for s in log],
+                         [('a 1', 'C:/other', 1280), ('b 1', 'C:/out', 1920)])
+        self.assertEqual(g.current_timeline.GetName(g.current_timeline), 'Edit')        # back on the open timeline
+
+    def test_queued_timeline_that_changed_is_refused(self):
+        def respond(home, request, g):
+            write_state(home, request['id'], 'ready', preset='p', output='C:/out', jobs=[
+                dict(id='0', name='a 1', mark_in=100, mark_out=200, timeline='Edit (cuts)', t_start=100, t_end=999, output='C:/other')])
+        g, result = self.run_bridge(respond)
+        self.assertEqual(result['status'], 'error')
+        self.assertIn('changed after it was queued', result['message'])
+        self.assertEqual(len(g.jobs), 0)
 
     def test_cancel_in_editor_queues_nothing(self):
         g, _ = self.run_bridge(lambda home, request, g: write_state(home, request['id'], 'cancelled'))

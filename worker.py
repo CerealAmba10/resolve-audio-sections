@@ -193,6 +193,11 @@ class Worker:
         self.request = self.batch = self.editor = self.record = None
         self.seq, self.waiting = 0, None
         self.queued_note, self.queued_request = '', None
+        try:        # timelines added to the queue wait here (and survive a helper restart) until one Render starts them
+            self.queue = json.loads((self.home / 'queue.json').read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            self.queue = []
+        self.batches = []
         self.stage = 'idle'     # idle → editing → rendering → teasers → idle
         self.cancel = threading.Event()
         self.events = queue.Queue()
@@ -378,12 +383,27 @@ class Worker:
             # The project has the authority over clip name and folder: what was last used in this project wins
             # over a cuts timeline's record; a project's first run is named after the project.
             remembered = self.settings.get('projects', {}).get(project_key(request), {})
-            names = {**(record or {}), **remembered}
+            # Each timeline keeps its own file name and folder once it has been rendered or queued.
+            own = self.settings.get('timelines', {}).get(timeline_key(request), {})
+            names = {**(record or {}), **remembered, **own}
+            others = [k for k in self.settings.get('timelines', {}) if k.startswith(project_key(request) + '|')]
+            if not own and others:
+                # Another timeline of this project already has its own name and folder: start this one under its
+                # own name, in its own folder beside it, so two timelines never land on each other's files.
+                label = re.sub(r'[\\/:*?"<>|]', ' ', request['timeline']['name']).strip() or 'Timeline'
+                names['stem'] = label
+                if remembered.get('output'):
+                    names['output'] = str(Path(remembered['output']).parent / label)
+            waiting = [b for b in self.queue if b['project'] == project_key(request)]
+            names['queue'] = [f"{b['source_timeline']} → {b['output']}" for b in waiting
+                              if b['source_timeline'] != request['timeline']['name']]
+            names['queued_files'] = [str(Path(b['output']) / n).lower() for b in waiting for j in b['jobs']
+                                     for n in (j['name'], j['teaser'])]
             names.setdefault('stem', request.get('project') or '')
             names['teaser_next'] = self.settings.get('teaser_counts', {}).get(timeline_key(request), 0) + 1
             self.editor = Editor(self.root, request, self.settings, self.render, self.cancelled, self.send,
                                  pieces=pieces, defaults=names, home=self.home,
-                                 check_updates=self.check_now)
+                                 check_updates=self.check_now, clear_queue=self.clear_queue)
         except Exception as error:
             write_state(self.home, request['id'], 'error', message=f'Could not read the timeline: {error}')
             self.done('Could not open', str(error))
@@ -428,6 +448,7 @@ class Worker:
     def remember_project(self, stem, output, thumb=None):
         remembered = self.settings.setdefault('projects', {}).setdefault(project_key(self.request), {})
         remembered.update(stem=stem, output=output)
+        self.settings.setdefault('timelines', {})[timeline_key(self.request)] = dict(stem=stem, output=output)
         if thumb:
             remembered.update(thumb_background='|'.join(thumb.get('backgrounds') or [thumb['background']]),
                               thumb_characters='|'.join(thumb.get('characters') or []),
@@ -441,11 +462,39 @@ class Worker:
         except OSError:
             pass
 
+    def save_queue(self):
+        atomic_text(self.home / 'queue.json', json.dumps(self.queue, indent=1))
+
+    def clear_queue(self):
+        self.queue = [b for b in self.queue if b['project'] != project_key(self.request)]
+        self.save_queue()
+
     def render(self, batch, render=None):
-        """Queue the batch in Resolve and finish its clips; `render` limits what Resolve renders (a resumed batch whose
-        other clips only need their teasers)."""
-        self.batch, self.editor, self.stage = batch, None, 'rendering'
-        media.use_gpu = bool(batch.get('gpu'))
+        """Render the batch (with every timeline of this project waiting in the queue before it), or only add it to
+        the queue. `render` limits what Resolve renders (a resumed batch whose other clips only need their teasers)."""
+        self.editor = None
+        self.prepare(batch, render)
+        if batch.pop('queue_only', False):
+            same = (batch['project'], batch['source_timeline'])
+            self.queue = [b for b in self.queue if (b['project'], b['source_timeline']) != same] + [batch]
+            self.save_queue()
+            write_state(self.home, self.request['id'], 'cancelled')        # this run of the Resolve script is over
+            waiting = [b['source_timeline'] for b in self.queue if b['project'] == batch['project']]
+            log(self.home, f"queued {len(batch['jobs'])} clips of {batch['source_timeline']} -> {batch['output']}")
+            return self.done('Added to the queue', f"{len(waiting)} timeline(s) waiting: {', '.join(waiting)}.\n\nOpen the "
+                             'next timeline in Resolve and run Audio Sections. Render there starts the whole queue; Add to '
+                             'queue keeps collecting.')
+        waiting = [b for b in self.queue if b['project'] == batch['project']] if render is None else []
+        self.queue = [b for b in self.queue if b not in waiting]
+        self.save_queue()
+        self.start(waiting + [batch], render)
+
+    def prepare(self, batch, render=None):
+        """Settle a batch's TEASER numbers and titles, remember its settings and save it for a later resume."""
+        batch.update(project=project_key(self.request),
+                     source_timeline=batch.get('timeline') or self.request['timeline']['name'])
+        if not batch.get('timeline'):       # rendered from the scanned timeline: its length must still match later
+            batch.update(t_start=int(self.request['timeline']['start']), t_end=int(self.request['timeline']['end']))
         if batch.get('thumb'):
             # Next "TEASER: N" numbers for this timeline, and one title per clip pair from the titles file.
             counts = self.settings.setdefault('teaser_counts', {})
@@ -462,8 +511,22 @@ class Worker:
         batches.mkdir(exist_ok=True)
         stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
         (batches / f'{stamp}.json').write_text(json.dumps(dict(request=self.request, batch=batch), indent=1), encoding='utf-8')
-        jobs = [dict(name=j['name'], mark_in=j['mark_in'], mark_out=j['mark_out']) for j in batch['jobs']
-                if render is None or j['name'] in render]
+
+    def start(self, batches, render=None):
+        """Send every clip of these batches to Resolve as one render (the last batch is the open timeline's; the
+        others name their own timeline and folder) and start finishing them."""
+        batch = batches[-1]
+        self.batches, self.batch, self.stage = batches, batch, 'rendering'
+        self.all_jobs = [j for b in batches for j in b['jobs']]
+        for n, job in enumerate(self.all_jobs):
+            job['id'] = str(n)          # names can repeat across timelines; Resolve reports finished clips by this
+        jobs = []
+        for b in batches:
+            place = dict(output=Path(b['output']).as_posix())
+            if b is not batch:
+                place.update(timeline=b['source_timeline'], **{k: b[k] for k in ('t_start', 't_end') if k in b})
+            jobs += [dict(place, id=j['id'], name=j['name'], mark_in=j['mark_in'], mark_out=j['mark_out']) for j in b['jobs']
+                     if b is not batch or render is None or j['name'] in render]
         self.seq += 1
         target = {'timeline': batch['timeline']} if batch.get('timeline') else {}
         if jobs:
@@ -476,28 +539,29 @@ class Worker:
         self.render_over_at = self.last_growth = 0.0
         self.queued_note = ''
         self.resolve_states, self.resolve_restarts = '', 0
-        threading.Thread(target=self.make_teasers, args=(batch,), daemon=True).start()
+        threading.Thread(target=self.make_teasers, args=(batches,), daemon=True).start()
         if not jobs:
-            self.finished_names.update(j['name'] for j in batch['jobs'])
+            self.finished_names.update(j['id'] for j in self.all_jobs)
             self.end_render()
             return
-        replaced = [j['name'] + (' (found automatically)' if j.get('thumb_all') == 'auto' else '')
-                    for j in batch['jobs'] if j.get('thumb_all') and batch.get('thumb')]
-        if replaced:
-            log(self.home, f"thumbnail as the whole video: {', '.join(replaced)}")
-        if media.use_gpu:
+        self.swapped = [j['name'] for b in batches for j in b['jobs'] if j.get('thumb_all') and b.get('thumb')]
+        if self.swapped:
+            log(self.home, f"thumbnail as the whole video: {', '.join(self.swapped)}")
+        if any(b.get('gpu') for b in batches):
             log(self.home, f"graphics card encoding: {(media.gpu_encoder() or ['not available, using the processor'])[0]}")
-        log(self.home, f"render requested: {', '.join(j['name'] for j in jobs)} from "
-            f"{batch.get('timeline') or self.request['timeline']['name']} -> {batch['output']}")
+        for b in batches:
+            log(self.home, f"render requested: {', '.join(j['name'] for j in b['jobs'])} from "
+                f"{b['source_timeline']} -> {b['output']}")
         self.show('Rendering your clips', f'Queuing {len(jobs)} clips in Resolve…')
 
-    def make_teasers(self, batch):
+    def make_teasers(self, batches):
         """Teaser worker: finishes the clips in render order, each as soon as it is ready: Resolve reported it
         finished, or its file is complete. Resolve's messages are not needed (they once stopped arriving mid-batch),
         so clips keep getting teasers while Resolve renders even if the script in Resolve has given up."""
         warnings = []
         try:
-            for job in batch['jobs']:
+            for batch, job in [(b, j) for b in batches for j in b['jobs']]:
+                media.use_gpu = bool(batch.get('gpu'))
                 full = Path(batch['output']) / (job['name'] + '.mp4')
                 if not self.wait_for_clip(job, full):
                     if self.cancel.is_set():
@@ -525,7 +589,7 @@ class Worker:
         grown for `patience` seconds, so after a crash the clips that never rendered are skipped quickly."""
         size = None
         while not self.cancel.is_set():
-            if job['name'] in self.finished_names:
+            if job['id'] in self.finished_names:
                 return True
             now = full.stat().st_size if full.is_file() else None
             if now and now == size and clip_complete(full, job['frames']):
@@ -542,7 +606,7 @@ class Worker:
         """Resolve is done (or gone): finish the clips that rendered, then report."""
         self.render_over, self.render_problem, self.stage = True, problem, 'teasers'
         self.render_over_at = time.time()
-        count = len(self.batch['jobs'])
+        count = len(self.all_jobs)
         self.show('Making teasers', f'{self.teasers_made} of {count} teasers made…{self.queued_note}',
                   self.teasers_made / count * 100)
 
@@ -604,14 +668,14 @@ class Worker:
             elif kind == 'teaser_done':
                 self.teasers_made += 1
                 if self.stage == 'teasers':
-                    count = len(self.batch['jobs'])
+                    count = len(self.all_jobs)
                     self.progress['value'] = self.teasers_made / count * 100
                     self.message.set(f'{self.teasers_made} of {count} teasers made…{self.queued_note}')
             elif kind == 'finished':
                 if self.stage != 'teasers':
                     continue          # the worker was stopped because Resolve failed; that is already shown
-                count = len(self.batch['jobs'])
-                teasers = [j['teaser'] for j in self.batch['jobs'] if not j.get('skip_teaser')]
+                count = len(self.all_jobs)
+                teasers = [j['teaser'] for j in self.all_jobs if not j.get('skip_teaser')]
                 log(self.home, f"done: {count} clips, teasers {', '.join(teasers)}"
                     + (f" (warnings: {' '.join(value)})" if value else ''))
                 note = ('\n\nCheck: ' + ' '.join(value) if value else '') + \
@@ -619,8 +683,10 @@ class Worker:
                     ('\n\nRun Audio Sections again on this timeline to render the rest.'
                      if any(w.endswith('not rendered') for w in value) else '')
                 title = 'Stopped' if self.cancel.is_set() else 'Finished with problems' if value else 'All done'
-                swapped = [j['name'] for j in self.batch['jobs'] if j.get('thumb_all') and self.batch.get('thumb')]
+                swapped = getattr(self, 'swapped', [])
                 note += f"\n\nThumbnail as the whole video: {', '.join(swapped)}." if swapped else ''
+                folders = list(dict.fromkeys(b['output'] for b in self.batches))
+                note += ('\n\nSaved in: ' + ', '.join(folders)) if len(folders) > 1 else ''
                 self.done(title, f'{count} clips and {len(teasers)} teasers saved.{note}' if title == 'All done' else
                           f'{count - len(value)} of {count} clips finished.{note}', self.batch['output'])
             else:
@@ -643,7 +709,7 @@ class Worker:
                     self.done('Could not finish', result.get('message', ''))
             elif result['status'] == 'complete' and self.stage == 'rendering' and mine:
                 log(self.home, 'Resolve finished rendering; finishing teasers')
-                self.finished_names.update(j['name'] for j in self.batch['jobs'])
+                self.finished_names.update(j['id'] for j in self.all_jobs)
                 self.end_render()
             elif result['status'] == 'rendering' and self.stage == 'rendering' and mine:
                 self.finished_names.update(result.get('finished') or [])

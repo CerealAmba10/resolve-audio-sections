@@ -43,9 +43,10 @@ def clock(seconds):
 
 class Editor:
     def __init__(self, master, request, settings, on_render, on_cancel, send=None, pieces=None, defaults=None,
-                 home=None, check_updates=None):
+                 home=None, check_updates=None, clear_queue=None):
         self.request, self.settings = request, settings
         self.on_render, self.on_cancel = on_render, on_cancel
+        self.clear_queue, self.queue_only = clear_queue, False
         timeline = request['timeline']
         self.fps = d.parse_fps(timeline['fps'])
         self.timeline = dict(fps=self.fps, start=int(timeline['start']), end=int(timeline['end']))
@@ -217,6 +218,16 @@ class Editor:
         self.undo_button.pack(side='left', padx=(8, 0))
         self.render_button = ttk.Button(buttons, text='Render', command=self.render, state='disabled')
         self.render_button.pack(side='left', padx=(8, 0))
+        # Queue: collect several timelines of this project, each with its own name and folder, then render them all.
+        line = ttk.Frame(out)
+        line.grid(row=5, column=0, columnspan=3, sticky='ew', pady=(6, 0))
+        self.queue_button = ttk.Button(line, text='Add to queue', state='disabled', command=lambda: self.render('queue'))
+        self.queue_button.pack(side='right')
+        self.waiting = list(self.defaults.get('queue', []))
+        self.queue_text = tk.StringVar()
+        ttk.Label(line, textvariable=self.queue_text, wraplength=250, foreground=COLORS['dim']).pack(side='left')
+        self.unqueue_button = ttk.Button(line, text='Clear queue', command=self.empty_queue)
+        self.show_queue()
         self.status = tk.StringVar(value='')
         footer = ttk.Frame(outer)
         footer.grid(row=5, column=0, sticky='ew', pady=(6, 0))
@@ -583,7 +594,7 @@ class Editor:
             self.show_still_clips()
         if all(t['envelope'] is not None or 'failed' in str(t['status'].cget('text')) for t in self.tracks):
             busy = self.busy
-            for button in (self.render_button, self.cuts_button):
+            for button in (self.render_button, self.cuts_button, self.queue_button):
                 button.configure(state='normal' if self.included() and not busy else 'disabled')
             for button in (self.load_button, self.undo_button):
                 button.configure(state='normal' if self.cuts_name and not busy else 'disabled')
@@ -600,6 +611,21 @@ class Editor:
             track['threshold'].set(track['auto'])
 
     # ---------- detection ----------
+    def show_queue(self):
+        if self.waiting:
+            self.queue_text.set(f'In the queue ({len(self.waiting)}), rendered first when you click Render:\n' + '\n'.join(self.waiting))
+            self.unqueue_button.pack(side='right', padx=(0, 6))
+        else:
+            self.queue_text.set('Queue: render several timelines in one go.')
+            self.unqueue_button.pack_forget()
+
+    def empty_queue(self):
+        if self.clear_queue:
+            self.clear_queue()
+        self.waiting, self.defaults['queued_files'] = [], []
+        self.show_queue()
+        self.refresh_table()
+
     def set_dark(self):
         self.settings['dark'] = bool(self.dark.get())
         theme.apply(self.win.master, self.settings['dark'])
@@ -691,7 +717,8 @@ class Editor:
         self.summary.set(f'{len(chosen)} clip{plural} + {len(chosen)} teaser{plural} · {clock(total)} total.{whole} '
                          f'Double-click a row to skip or include it.' if self.sections else 'No sound found on the primary tracks yet.')
         count = len(chosen) + self.whole.get()
-        self.render_button.configure(text=f"Render {count} clip{'' if count == 1 else 's'}" if count else 'Render')
+        more = f' + queue ({len(self.waiting)})' if getattr(self, 'waiting', None) else ''
+        self.render_button.configure(text=f"Render {count} clip{'' if count == 1 else 's'}{more}" if count else 'Render')
 
     def toggle(self):
         if self.selected is not None and self.sections[self.selected]['keep']:
@@ -734,7 +761,7 @@ class Editor:
         c.delete('all')
         width, height = c.winfo_width(), c.winfo_height()
         span = self.view[1] - self.view[0]
-        step = next(s for s in (0.5, 1, 2, 5, 10, 30, 60, 120, 300, 600, 1800, 3600, 7200) if span / s <= width / 90)
+        step = next((s for s in (0.5, 1, 2, 5, 10, 30, 60, 120, 300, 600, 1800, 3600, 7200) if span / s <= width / 90), 7200)
         tick = (int(self.view[0] / step)) * step
         while tick <= self.view[1]:
             x = self.x(tick)
@@ -870,11 +897,15 @@ class Editor:
         if not folder.is_absolute():
             return messagebox.showerror('Folder', 'Choose an output folder.', parent=self.win)
         thumb = self.thumb_settings()
+        if action == 'queue':            # the same as Render, but the batch waits in the helper's queue
+            self.queue_only, action = True, 'render'
+        elif action == 'render':
+            self.queue_only = False
         clips = [(i, s['start'], s['end']) for i, s in enumerate(self.sections) if s['use'] and s['keep']]
         if thumb and action != 'cuts' and self.auto_still.get() and clips and clips != self.still_checked:
             # First find the clips whose video is only a still card, so the card is never shown; then carry on.
             if not self.after_still:
-                self.after_still = action
+                self.after_still = 'queue' if self.queue_only else action
                 self.find_still_clips()
             return
         pictures = [('background picture', p) for p in thumb['backgrounds']] + \
@@ -889,6 +920,9 @@ class Editor:
             first, last = s.get('frames') or d.to_frames(s['start'], s['end'], self.fps)
             name = f'{stem} {number}'
             for output in (name, name + 'T'):
+                if str(folder / output).lower() in self.defaults.get('queued_files', []):
+                    return messagebox.showerror('Already in the queue', f'{output}.mp4 is already in the queue for that '
+                                                'folder.\n\nGive this timeline its own file name or folder.', parent=self.win)
                 if (folder / (output + '.mp4')).exists():
                     return messagebox.showerror('Already exists', f'{output}.mp4 already exists in that folder.\n\n'
                                                 'Change the file name, the folder or Next TEASER #.', parent=self.win)
@@ -978,7 +1012,8 @@ class Editor:
             if action == 'thumbnails':
                 return ThumbnailReview(self.win, jobs, thumb, keep_edits, keep_edits, finish_label='Done', screencaps=screencaps)
             return ThumbnailReview(self.win, jobs, thumb, lambda: self.send_render(stem, folder, teaser_frames, jobs, thumb),
-                                   keep_edits, screencaps=screencaps)
+                                   keep_edits, screencaps=screencaps,
+                                   finish_label=f'Add {len(jobs)} clips to the queue' if self.queue_only else None)
         self.send_render(stem, folder, teaser_frames, jobs, thumb)
 
     def back_from_review(self, thumb):
@@ -1011,7 +1046,7 @@ class Editor:
         self.cancel.set()
         self.win.destroy()
         self.on_render(dict(stem=stem, output=str(folder), fps=str(self.fps), teaser_frames=teaser_frames,
-                            thumb=thumb,
+                            thumb=thumb, queue_only=self.queue_only,
                             fade=self.setting('fade'), clip_fade=self.setting('clip_fade'), jobs=jobs, gpu=bool(self.gpu.get()),
                             timeline=self.target['name'] if self.target else None,
                             tracks={t['label']: dict(role=t['role'].get(), threshold=self.threshold(t))
