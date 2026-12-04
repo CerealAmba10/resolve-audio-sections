@@ -421,7 +421,7 @@ async function loadManual() {
   $('manual-summary').textContent = 'Loading…';
   const data = await api(`/api/rotation?folder=${encodeURIComponent(state.folder)}&platform=${encodeURIComponent(manualSite())}&size=${manualSize()}`);
   Object.assign(manual, data);
-  manual.picked = new Set([...manual.picked].filter(id => manual.items.some(i => i.id === id && !i.uploaded)));
+  manual.picked = new Set([...manual.picked].filter(id => manual.items.some(i => i.id === id)));
   renderManual();
 }
 
@@ -450,7 +450,7 @@ function renderManual() {
     const month = i.uploaded && new Date(i.uploaded.replace(' ', 'T')).toLocaleDateString('en-US', {month: 'long', year: 'numeric'});
     return el('li', {class: i.uploaded ? 'done' : '', draggable: 'true', title: 'Drag onto a site to add the clip and its teaser',
         ondragstart: dragFiles(i.id)},
-      i.uploaded ? el('span') : el('input', {type: 'checkbox', 'aria-label': `Select ${name}`, checked: manual.picked.has(i.id),
+      el('input', {type: 'checkbox', 'aria-label': `Select ${name}`, checked: manual.picked.has(i.id),
         onchange: e => { e.target.checked ? manual.picked.add(i.id) : manual.picked.delete(i.id); manualFooter(); }}),
       thumb(i.fp),
       el('div', {},
@@ -463,7 +463,7 @@ function renderManual() {
               : ` Queued · in the upload folder as ${i.number}${i.teaser ? ` and ${i.number}T` : ''}`)),
       el('button', {class: 'ghost small', onclick: run(() => api('/api/rotation/reveal', {id: i.id}))}, 'Show files'),
       i.uploaded
-        ? el('button', {class: 'ghost small', onclick: run(async () => { await api('/api/rotation/undo', {id: i.id}); await loadManual(); })}, 'Undo')
+        ? el('button', {class: 'ghost small', onclick: run(() => unmarkUploaded([i.id]))}, 'Unmark')
         : el('button', {class: 'ghost small', onclick: run(() => markUploaded([i.id]))}, 'Uploaded'));
   }));
   $('manual-empty').hidden = manual.items.length > 0;
@@ -476,12 +476,27 @@ function renderManual() {
   manualFooter();
 }
 
+// The rows the filter shows; Select all and the tick boxes only ever cover these.
+const manualShown = () => manual.items.filter(i => !manual.show || (manual.show === 'uploaded') === !!i.uploaded);
+const manualPicked = uploaded => manual.items.filter(i => manual.picked.has(i.id) && !!i.uploaded === uploaded).map(i => i.id);
+
 function manualFooter() {
-  const queued = manual.items.filter(i => !i.uploaded);
-  $('manual-all').checked = queued.length > 0 && queued.every(i => manual.picked.has(i.id));
-  $('manual-all').disabled = !queued.length;
-  $('manual-mark').disabled = !manual.picked.size;
-  $('manual-mark').textContent = manual.picked.size ? `Mark ${manual.picked.size} uploaded` : 'Mark uploaded';
+  const shown = manualShown(), queued = manualPicked(false).length, uploaded = manualPicked(true).length;
+  $('manual-all').checked = shown.length > 0 && shown.every(i => manual.picked.has(i.id));
+  $('manual-all').disabled = !shown.length;
+  $('manual-all-label').textContent = manual.show === 'uploaded' ? 'Select all uploaded' : manual.show === 'queued' ? 'Select all queued' : 'Select all';
+  $('manual-mark').disabled = !queued;
+  $('manual-mark').textContent = queued ? `Mark ${queued} uploaded` : 'Mark uploaded';
+  $('manual-unmark').hidden = !uploaded;
+  $('manual-unmark').textContent = `Unmark ${uploaded}`;
+}
+
+async function unmarkUploaded(ids) {
+  if (ids.length > 1 && !confirm(`Unmark ${ids.length} entries? They go back to queued and count as not uploaded to ${manualSite()}.`)) return;
+  await api('/api/rotation/undo', {ids});
+  ids.forEach(id => manual.picked.delete(id));
+  toast(`${ids.length === 1 ? 'Unmarked: it is' : `Unmarked ${ids.length} entries: they are`} queued again.`);
+  await loadManual();
 }
 
 async function markUploaded(ids) {
@@ -850,14 +865,16 @@ $('create-batch').onclick = run(createBatch);
 $('manual-site').onchange = run(() => { localStorage.setItem('manual-site', manualSite()); manual.picked.clear(); return loadManual(); });
 for (const b of document.querySelectorAll('#manual-filter button')) b.onclick = () => {
   manual.show = b.dataset.show;
+  manual.picked.clear();  // ticks on rows the filter now hides would be acted on unseen
   for (const o of document.querySelectorAll('#manual-filter button')) o.setAttribute('aria-checked', String(o === b));
   renderManual();
 };
 $('manual-all').onchange = () => {
-  manual.picked = new Set($('manual-all').checked ? manual.items.filter(i => !i.uploaded).map(i => i.id) : []);
+  manual.picked = new Set($('manual-all').checked ? manualShown().map(i => i.id) : []);
   renderManual();
 };
-$('manual-mark').onclick = run(() => markUploaded([...manual.picked]));
+$('manual-mark').onclick = run(() => markUploaded(manualPicked(false)));
+$('manual-unmark').onclick = run(() => unmarkUploaded(manualPicked(true)));
 // Files dropped back on the app (a drag that ends here) must not make the window open them.
 for (const type of ['dragover', 'drop']) window.addEventListener(type, e => e.preventDefault());
 $('label-form').onsubmit = run(async e => {

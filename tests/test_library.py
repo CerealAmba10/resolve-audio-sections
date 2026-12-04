@@ -241,7 +241,7 @@ class FolderTests(unittest.TestCase):
         library.mark_uploaded(self.db, [pool[0]['id']], NOW)  # twice: logged once
         posts = self.db.execute("SELECT * FROM posts WHERE platform='Instagram'").fetchall()
         self.assertEqual([(p['fp'], p['at'][:7]) for p in posts], [(pool[0]['fp'], '2026-10'), (pool[1]['fp'], '2026-10')])
-        library.unmark_uploaded(self.db, pool[1]['id'])
+        library.unmark_uploaded(self.db, [pool[1]['id']])
         library.refresh_rotation(self.db, folder, 'Instagram', NOW)
         fresh = library.rotation(self.db, folder, 'Instagram', NOW)
         self.assertEqual(fresh[0]['fp'], pool[0]['fp'])  # the uploaded one stays, greyed out
@@ -284,9 +284,16 @@ class FolderTests(unittest.TestCase):
         library.mark_uploaded(self.db, [p['id'] for p in november], NOW + timedelta(days=31))
         december = NOW + timedelta(days=62)
         self.assertEqual(library.rotation(self.db, folder, 'Instagram', december), [])  # nothing new: no silent repeats
+        library.unmark_uploaded(self.db, [p['id'] for p in november[:3]] + [999999])  # marked by mistake: several at once
+        again = library.rotation(self.db, folder, 'Instagram', NOW + timedelta(days=31))
+        self.assertEqual(sum(1 for p in again if not p['uploaded']), 3)  # queued again in their own month
+        self.assertEqual({p['fp'] for p in library.rotation(self.db, folder, 'Instagram', december)},
+                         {p['fp'] for p in november[:3]})  # and, never uploaded after all, pickable in a later one
+        library.mark_uploaded(self.db, [p['id'] for p in library.rotation(self.db, folder, 'Instagram', december)], december)
+        library.refresh_rotation(self.db, folder, 'Instagram', december)
         self.assertEqual(len(library.rotation(self.db, folder, 'TikTok', december)), 30)  # each site keeps its own record
         library.refresh_rotation(self.db, folder, 'Instagram', december, force=True)  # repeats only when asked for
-        self.assertEqual(len(library.rotation(self.db, folder, 'Instagram', december)), 30)
+        self.assertEqual(sum(1 for p in library.rotation(self.db, folder, 'Instagram', december) if not p['uploaded']), 30)
 
     def test_labels_take_their_share_of_the_pool(self):
         names = [f'NSFW {n}{t}.mp4' for n in range(30) for t in ('', 'T')]  # 30 clips with teasers
@@ -356,7 +363,7 @@ class FolderTests(unittest.TestCase):
         taken = 3 - n if n != 2 else 1
         self.assertEqual({p.name for p in target.iterdir()}, {f'{n}.mp4', f'{n}T.mp4', f'{taken}.mp4'})
         self.assertEqual((target / f'{taken}.mp4').read_bytes(), b'Solo.mp4')  # not the clip that had that number before
-        library.unmark_uploaded(self.db, gym)
+        library.unmark_uploaded(self.db, [gym])
         (target / 'my notes.txt').write_text('mine')
         self.assertEqual(library.scan(self.db, self.folder), 7)  # the copies aren't new clips
         library.refresh_rotation(self.db, folder, 'Instagram', NOW, size=0)  # pool emptied

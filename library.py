@@ -609,12 +609,15 @@ def mark_uploaded(db, ids, now):
     db.commit()
 
 
-def unmark_uploaded(db, item):
-    row = db.execute('SELECT post FROM rotation WHERE id=?', (item,)).fetchone()
-    if row and row['post']:
-        db.execute('DELETE FROM posts WHERE id=?', (row['post'],))
-        db.execute('UPDATE rotation SET post=NULL WHERE id=?', (item,))
-        db.commit()
+def unmark_uploaded(db, ids):
+    """Take back "uploaded" on these pool entries: each is queued again and its logged post is removed, so the clip
+    counts as never posted on that site."""
+    for item in ids:
+        row = db.execute('SELECT post FROM rotation WHERE id=?', (int(item),)).fetchone()
+        if row and row['post']:
+            db.execute('DELETE FROM posts WHERE id=?', (row['post'],))
+            db.execute('UPDATE rotation SET post=NULL WHERE id=?', (int(item),))
+    db.commit()
 
 
 MANUAL_DIR = 'Manual uploads'  # copies of each month's pool, left out of the library like batch copies

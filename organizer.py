@@ -21,7 +21,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 import backgrounds
 import library
 
-VERSION = '1.5.1'
+VERSION = '1.5.2'
 PORT = 47833
 REPO = 'CerealAmba10/resolve-audio-sections'
 ASSET = 'DuckysClipOrganizer.exe'
@@ -360,7 +360,7 @@ class App:
             library.mark_uploaded(self.db, body['ids'], datetime.now())
             return dict(ok=True)
         if path == '/api/rotation/undo':
-            library.unmark_uploaded(self.db, int(body['id']))
+            library.unmark_uploaded(self.db, body['ids'])
             return dict(ok=True)
         if path == '/api/reveal':
             target = self.file_path(body['fp'])  # only files the library knows
