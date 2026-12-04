@@ -4,12 +4,49 @@ const $ = id => document.getElementById(id);
 const state = {folders: [], folder: localStorage.getItem('folder') || null, clips: [], status: '', selected: null,
                chosen: [], seed: 1, release: null};
 
+// The bar along the bottom of the window: real progress for file copying the app does in the background, and a
+// moving bar for any other action that takes more than a moment.
+const work = {waiting: 0, slow: false, task: null, timer: null};
+
+function showProgress() {
+  const task = work.task?.active ? work.task : null;
+  $('progress').hidden = !task && !work.slow;
+  document.body.classList.toggle('working', !$('progress').hidden);
+  const known = task && task.total > 0;
+  $('progress').classList.toggle('unknown', !known);
+  $('progress-bar').style.width = known ? `${Math.round(task.done / task.total * 100)}%` : '';
+  $('progress-text').textContent = !task ? 'Working…' : known ? `${task.label}: ${task.done} of ${task.total} files` : `${task.label}…`;
+}
+
+async function followTask() {
+  clearTimeout(work.timer);
+  const was = work.task?.active;
+  work.task = await fetch('/api/progress', {headers: {'X-Clip-Organizer': '1'}}).then(r => r.json()).catch(() => null);
+  showProgress();
+  if (work.task?.active) work.timer = setTimeout(followTask, 400);
+  else if (was) {
+    toast(work.task?.error || 'The upload folder is ready.', !!work.task?.error);
+    if (location.hash === '#manual') run(loadManual)();
+  }
+}
+
 async function api(path, body) {
-  const response = await fetch(path, body === undefined ? {headers: {'X-Clip-Organizer': '1'}} : {
-    method: 'POST', headers: {'X-Clip-Organizer': '1', 'Content-Type': 'application/json'}, body: JSON.stringify(body)});
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
-  return data;
+  const post = body !== undefined;
+  const slow = post && setTimeout(() => { work.slow = true; showProgress(); }, 400);
+  if (post) work.waiting++;
+  try {
+    const response = await fetch(path, !post ? {headers: {'X-Clip-Organizer': '1'}} : {
+      method: 'POST', headers: {'X-Clip-Organizer': '1', 'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || `Request failed (${response.status})`);
+    return data;
+  } finally {
+    if (post) {
+      clearTimeout(slow);
+      if (!--work.waiting) work.slow = false;
+      followTask();  // the action may have started background copying
+    }
+  }
 }
 
 function toast(text, error = false) {
@@ -852,10 +889,8 @@ $('bg-all').onchange = () => {
   bg.picked = new Set($('bg-all').checked ? bg.images.map(i => i.fp) : []);
   renderBackgrounds();
 };
-$('manual-folder').onclick = run(async () => {
-  toast('Copying this month’s videos…');
-  await api('/api/rotation/folder', {platform: manualSite()});
-});
+$('manual-folder').onclick = run(() => api('/api/rotation/folder', {platform: manualSite()}));
+followTask();  // pick up copying that was already running when the window opened
 $('chart').addEventListener('mousemove', e => {
   const tip = $('tooltip');
   const text = e.target.dataset?.tip;

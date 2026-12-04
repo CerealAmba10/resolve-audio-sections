@@ -21,7 +21,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 import backgrounds
 import library
 
-VERSION = '1.5.0'
+VERSION = '1.5.1'
 PORT = 47833
 REPO = 'CerealAmba10/resolve-audio-sections'
 ASSET = 'DuckysClipOrganizer.exe'
@@ -161,6 +161,7 @@ class App:
         self.helper_seen = None
         self.ffmpeg = 'ready' if ffmpeg_ready() else 'missing'
         self.cutouts = backgrounds.Jobs(tools_home())
+        self.task = dict(active=False, label='', done=0, total=0, error='')  # slow file work, shown as the progress bar
 
     def clip_rows(self, folder):
         used = library.last_used(self.db)
@@ -323,15 +324,20 @@ class App:
             return dict(path=str(target), name=target.name, copied=len(chosen), planned=len(items), skipped=skipped)
         if path == '/api/rotation/refresh':
             folder, platform, now = self.known(body['folder']), self.site(body['platform']), datetime.now()
+            self.copying()
             library.refresh_rotation(self.db, folder, platform, now, pool_size(body.get('size')), force=bool(body.get('force')))
-            library.rotation_folder(self.db, platform, now, create=False)  # keep the month's folder in step
+            plan = library.rotation_plan(self.db, platform, now, create=False)
+            if plan:  # keep the month's folder in step
+                self.background('Updating the upload folder', lambda progress: library.sync_folder(*plan, progress))
             return dict(ok=True)
         if path == '/api/rotation/folder':
-            target = library.rotation_folder(self.db, self.site(body['platform']), datetime.now())
-            if not target:
+            self.copying()
+            plan = library.rotation_plan(self.db, self.site(body['platform']), datetime.now())
+            if not plan:
                 raise ValueError('Nothing in this month’s pool yet.')
-            os.startfile(target)
-            return dict(path=str(target))
+            self.background('Copying into the upload folder',
+                            lambda progress: os.startfile(library.sync_folder(*plan, progress)))  # opens once it's all there
+            return dict(path=str(plan[0]))
         if path == '/api/labels':
             library.save_label(self.db, body.get('name'), body.get('percent'), body.get('solo'))
             return dict(ok=True)
@@ -459,6 +465,23 @@ class App:
         except (OSError, ValueError, subprocess.SubprocessError):
             self.ffmpeg = 'error'
 
+    def background(self, label, work):
+        """Run slow file work off the request, so the app stays usable and the progress bar can follow it.
+        work(progress) calls progress(done, total)."""
+        task = self.task = dict(active=True, label=label, done=0, total=0, error='')
+
+        def run():
+            try:
+                work(lambda done, total: task.update(done=done, total=total))
+            except OSError as error:
+                task['error'] = f"Couldn't finish copying: {error.strerror or error}"
+            task['active'] = False
+        threading.Thread(target=run, daemon=True).start()
+
+    def copying(self):
+        if self.task['active']:
+            raise ValueError('Still copying files into the upload folder. Wait for the bar at the bottom to finish.')
+
     def images(self, folder):
         """The folder's images, each with where its cutout goes: "No background/<same subfolder>/<name>.png"."""
         rows = []
@@ -569,6 +592,8 @@ def make_handler(app):
                     while block := f.read(1 << 20):
                         self.wfile.write(block)
                 return
+            if path == '/api/progress':
+                return self.send_json(app.task)  # no lock: it has to answer while other work holds it
             try:
                 with app.lock:
                     data = app.get(path, parse_qs(url.query))

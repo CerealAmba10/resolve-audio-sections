@@ -336,8 +336,13 @@ class FolderTests(unittest.TestCase):
         self.assertEqual(sorted(p['number'] for p in pool), [1, 2, 3])  # each entry has its shuffled place
         gym, n = next((p['id'], p['number']) for p in pool if p['name'] == 'Gym.mp4')
         self.assertEqual(library.entry_files(self.db, gym, NOW), [Path(folder, 'Gym.mp4'), Path(folder, 'Gym teaser.mp4')])
-        target = library.rotation_folder(self.db, 'Instagram', NOW)
+        steps = []
+        target = library.rotation_folder(self.db, 'Instagram', NOW, progress=lambda done, total: steps.append((done, total)))
+        self.assertEqual(steps, [(n, 6) for n in range(7)])  # one step per file copied, ending on 6 of 6
         self.assertEqual(target, self.folder / 'Manual uploads' / 'Instagram October 2026')
+        (target / '9.mp4.part').write_bytes(b'cut short')
+        library.rotation_folder(self.db, 'Instagram', NOW, progress=lambda done, total: steps.append((done, total)))
+        self.assertEqual((steps[-1], (target / '9.mp4.part').exists()), ((0, 0), False))  # nothing left to copy; the leftover is gone
         self.assertEqual({p.name for p in target.iterdir()},  # copies named by number, each teaser beside its clip
                          {'1.mp4', '1T.mp4', '2.mp4', '2T.mp4', '3.mp4', '3T.mp4'})
         self.assertEqual(((target / f'{n}.mp4').read_bytes(), (target / f'{n}T.mp4').read_bytes()), (b'Gym.mp4', b'Gym teaser.mp4'))

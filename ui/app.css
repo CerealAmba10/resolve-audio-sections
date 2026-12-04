@@ -296,6 +296,15 @@ img.thumb:not([src]), .detail img:not([src]) { content: linear-gradient(var(--su
 .watched-title { margin-top: 32px; }
 #watched .hint { margin-bottom: 8px; }
 
+.progress { position: fixed; left: 0; right: 0; bottom: 0; z-index: 6; background: var(--flyout); border-top: 1px solid var(--stroke);
+  padding: 6px 16px 9px; font-size: 12px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.progress .track { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--subtle-hover); overflow: hidden; }
+.progress .bar { height: 100%; background: var(--accent); transition: width 200ms var(--ease); }
+.progress.unknown .bar { width: 30%; animation: sweep 1.4s var(--ease) infinite; }
+@keyframes sweep { from { transform: translateX(-100%); } to { transform: translateX(334%); } }
+.working .main { padding-bottom: 72px; }
+.working .actions.sticky { bottom: 32px; }
+.working .toast { bottom: 54px; }
 .toast { position: fixed; left: 50%; bottom: 22px; transform: translate(-50%, 8px); background: var(--flyout); border: 1px solid var(--stroke);
   color: var(--ink); padding: 10px 16px; border-radius: 8px; opacity: 0; pointer-events: none; max-width: 70ch;
   transition: opacity 167ms var(--ease), transform 167ms var(--ease); box-shadow: 0 8px 16px var(--shadow); }
@@ -315,4 +324,7 @@ img.thumb:not([src]), .detail img:not([src]) { content: linear-gradient(var(--su
   .split.has-detail { grid-template-columns: 1fr; }
   .main { padding: 16px; border-radius: 0; border-left: 0; }
 }
-@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+  .progress.unknown .bar { width: 100%; opacity: 0.5; }
+}

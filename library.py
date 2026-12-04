@@ -650,11 +650,10 @@ def rotation_copies(db, platform, month):
     return copies
 
 
-def rotation_folder(db, platform, now, create=True):
-    """Copy this month's pool for a site, teasers too, into "Manual uploads/<site> <Month Year>" in the folder the
-    pool was last picked from, renamed to shuffled numbers (see number_rotation). The originals are never touched.
-    Copies of clips dropped from the pool are removed or replaced; anything else there is left alone.
-    With create=False, only a folder that already exists is updated; returns None otherwise."""
+def rotation_plan(db, platform, now, create=True):
+    """What the month's upload folder should hold, worked out from the database so the copying itself needs no
+    database: (folder, [(file name, original, fingerprint)], fingerprints of every library clip). None if there's
+    no pool, or with create=False no folder yet."""
     month = now.strftime('%Y-%m')
     source = db.execute('SELECT folder FROM rotation WHERE platform=? AND month=? ORDER BY id DESC LIMIT 1',
                         (platform, month)).fetchone()
@@ -663,18 +662,37 @@ def rotation_folder(db, platform, now, create=True):
     target = Path(source['folder']) / MANUAL_DIR / f'{platform} {now:%B %Y}'
     if not create and not target.is_dir():
         return None
+    return target, rotation_copies(db, platform, month), {r['fp'] for r in db.execute('SELECT fp FROM clips')}
+
+
+def sync_folder(target, copies, library_fps, progress=None):
+    """Make the folder match the plan: copy in what's missing, calling progress(done, total) as it goes, and remove
+    copies of library clips that left the pool or whose number now belongs to another clip. Originals are never
+    touched, and anything else in the folder is left alone."""
     target.mkdir(parents=True, exist_ok=True)
-    copies = rotation_copies(db, platform, month)
     wanted = {name.lower(): fp for name, _, fp in copies}
-    library_fps = {r['fp'] for r in db.execute('SELECT fp FROM clips')}
     for path in target.iterdir():
-        # A copy of a library clip that's left the pool, or whose number now belongs to another clip. The originals stay.
-        if path.is_file() and (held := fingerprint(path)) in library_fps and wanted.get(path.name.lower()) != held:
+        if path.suffix == '.part':
+            path.unlink()  # a copy cut short last time
+        elif path.is_file() and (held := fingerprint(path)) in library_fps and wanted.get(path.name.lower()) != held:
             path.unlink()
-    for name, source, _ in copies:
-        if source.is_file() and not (target / name).exists():
-            shutil.copy2(source, target / name)
+    todo = [(name, source) for name, source, _ in copies if source.is_file() and not (target / name).exists()]
+    for done, (name, source) in enumerate(todo):
+        if progress:
+            progress(done, len(todo))
+        shutil.copy2(source, target / (name + '.part'))  # under its real name only once it's whole
+        os.replace(target / (name + '.part'), target / name)
+    if progress:
+        progress(len(todo), len(todo))
     return target
+
+
+def rotation_folder(db, platform, now, create=True, progress=None):
+    """Copy this month's pool for a site, teasers too, into "Manual uploads/<site> <Month Year>" in the folder the
+    pool was last picked from, renamed to shuffled numbers (see number_rotation). With create=False, only a folder
+    that already exists is updated; returns None otherwise."""
+    plan = rotation_plan(db, platform, now, create)
+    return sync_folder(*plan, progress) if plan else None
 
 
 POST_URLS = {'Fansly': 'https://fansly.com/post/{id}'}  # add RedGifs/Pornhub once their post pages are known
