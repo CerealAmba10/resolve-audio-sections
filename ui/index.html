@@ -165,14 +165,19 @@
       <div class="labels">
         <h2 class="section-title">Labels</h2>
         <p class="hint">A label is a word in the file name, like <b>SFW</b>. Each label gets its share of every new rotation,
-          and the rest goes to clips with no label. It has to stand as its own word, so SFW doesn't match NSFW. To change
+          and the rest goes to clips with no label. An
+          exclude label keeps every clip with its word out of the picks. It has to stand as its own word, so SFW doesn't match NSFW. To change
           a label, add it again with the same word. Changes apply from the next <b>New rotation</b>.</p>
         <ul id="label-list"></ul>
         <form class="label-add" id="label-form">
           <label class="field"><span>Word in the file name</span><input id="label-name" maxlength="40" autocomplete="off" spellcheck="false" placeholder="SFW"></label>
-          <label class="field"><span>Share of the picks</span>
+          <label class="field"><span>What it does</span><select id="label-kind">
+            <option value="share">Gets a share of the picks</option>
+            <option value="exclude">Never picked (exclude)</option>
+          </select></label>
+          <label class="field" id="label-percent-field"><span>Share of the picks</span>
             <span class="with-unit"><input type="number" id="label-percent" min="0" max="100" value="20"><em>%</em></span></label>
-          <label class="check"><input type="checkbox" id="label-solo"> Can be picked without a teaser</label>
+          <label class="check" id="label-solo-field"><input type="checkbox" id="label-solo"> Can be picked without a teaser</label>
           <button class="ghost" type="submit">Add label</button>
         </form>
       </div>

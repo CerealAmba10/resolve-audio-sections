@@ -59,6 +59,8 @@ def connect(home=DATA):
         db.execute('ALTER TABLE clips ADD COLUMN parent TEXT')  # a teaser's main clip
     if 'number' not in {r['name'] for r in db.execute('PRAGMA table_info(rotation)')}:
         db.execute('ALTER TABLE rotation ADD COLUMN number INTEGER')  # the entry's shuffled place in the upload folder
+    if 'exclude' not in {r['name'] for r in db.execute('PRAGMA table_info(labels)')}:
+        db.execute('ALTER TABLE labels ADD COLUMN exclude INTEGER DEFAULT 0')  # clips with this word are never picked
     if 'label' not in {r['name'] for r in db.execute('PRAGMA table_info(rotation)')}:
         db.execute('ALTER TABLE rotation ADD COLUMN label TEXT')  # the label it was picked under, if any
     if 'moved' not in {r['name'] for r in db.execute('PRAGMA table_info(batches)')}:
@@ -477,8 +479,9 @@ def labels(db):
     return [dict(r) for r in db.execute('SELECT * FROM labels ORDER BY id')]
 
 
-def save_label(db, name, percent, solo=False):
-    """Add a label, or change the one with this name. Shares can't add up to more than the whole pool."""
+def save_label(db, name, percent, solo=False, exclude=False):
+    """Add a label, or change the one with this name. Shares can't add up to more than the whole pool. An exclude
+    label has no share: clips with its word are never picked."""
     name = ' '.join(str(name or '').split())
     if not name or len(name) > 40:
         raise ValueError('Type the word to look for in file names (up to 40 characters).')
@@ -486,14 +489,16 @@ def save_label(db, name, percent, solo=False):
         percent = int(percent)
     except (TypeError, ValueError):
         percent = -1
-    if not 0 <= percent <= 100:
+    if exclude:
+        percent, solo = 0, False
+    elif not 0 <= percent <= 100:
         raise ValueError('The share is a whole number from 0 to 100.')
     others = sum(r['percent'] for r in labels(db) if r['name'].lower() != name.lower())
     if others + percent > 100:
         raise ValueError(f'The other labels already take {others}%, so this one can be {100 - others}% at most.')
-    db.execute("""INSERT INTO labels(name, percent, solo) VALUES(?, ?, ?)
-        ON CONFLICT(name) DO UPDATE SET name=excluded.name, percent=excluded.percent, solo=excluded.solo""",
-               (name, percent, int(bool(solo))))
+    db.execute("""INSERT INTO labels(name, percent, solo, exclude) VALUES(?, ?, ?, ?)
+        ON CONFLICT(name) DO UPDATE SET name=excluded.name, percent=excluded.percent, solo=excluded.solo,
+        exclude=excluded.exclude""", (name, percent, int(bool(solo)), int(bool(exclude))))
     db.commit()
 
 
@@ -515,16 +520,18 @@ def label_of(name, rules):
 def candidates(db, folder, platform, taken=()):
     """What a new pool can pick from in `folder` for a site, shuffled later by the caller: ({label id: [fp]},
     [fp without a label], [(not a posted clip with a teaser, fp) for everything else]). A clip counts if it's a video never posted on this site, in
-    any month, and has a teaser; a label marked solo lets its clips in without one."""
-    rules = labels(db)
+    any month, and has a teaser; a label marked solo lets its clips in without one. A clip with an exclude
+    label's word is never picked, not even with force."""
+    rules = [r for r in labels(db) if not r['exclude']]
+    excludes = [r for r in labels(db) if r['exclude']]
     posted = {r['fp'] for r in db.execute('SELECT fp FROM posts WHERE platform=?', (platform,))}
     rows = [r for r in db.execute('SELECT fp, name, parent FROM clips WHERE folder=? AND missing=0 ORDER BY name', (folder,))
             if r['fp'] not in taken]
     paired = {r['parent'] for r in rows if r['parent']}
     labelled, plain, rest = {rule['id']: [] for rule in rules}, [], []
     for r in rows:
-        if r['parent']:
-            continue  # a teaser travels with its clip
+        if r['parent'] or label_of(r['name'], excludes):
+            continue  # a teaser travels with its clip; excluded clips never go
         rule = label_of(r['name'], rules)
         video = Path(r['name']).suffix.lower() in VIDEO
         if video and r['fp'] not in posted and (r['fp'] in paired or (rule and rule['solo'])):
@@ -542,6 +549,8 @@ def fill_rotation(db, folder, platform, month, size, rng=random, force=False):
     labelled, plain, rest = candidates(db, folder, platform, taken)
     chosen = []
     for rule in labels(db):
+        if rule['exclude']:
+            continue
         rng.shuffle(labelled[rule['id']])
         chosen += [(fp, rule['name']) for fp in labelled[rule['id']][:round(size * rule['percent'] / 100)]]
     rng.shuffle(plain)
@@ -563,10 +572,11 @@ def rotation_stock(db, folder, platform):
 
 
 def number_rotation(db, platform, month, rng=random):
-    """Give every entry without one a number, 1 up to the size of the pool, in shuffled order. The upload folder's
-    copies are named by it ("12", and "12T" for the teaser), so sorting that folder by name is a shuffle. Numbers
-    stick: entries kept through a new rotation keep theirs, and new entries take the free ones."""
-    rows = db.execute('SELECT id, number FROM rotation WHERE platform=? AND month=? ORDER BY id', (platform, month)).fetchall()
+    """Give every queued entry without one a number, 1 up to how many are queued, in shuffled order. The upload
+    folder's copies are named by it ("12", and "12T" for the teaser), so sorting that folder by name is a shuffle.
+    Numbers stick while an entry is queued; entries already uploaded give theirs up at the next rotation."""
+    rows = db.execute('SELECT id, number FROM rotation WHERE platform=? AND month=? AND post IS NULL ORDER BY id',
+                      (platform, month)).fetchall()
     used = {r['number'] for r in rows}
     free = [n for n in range(1, len(rows) + 1) if n not in used]
     rng.shuffle(free)
@@ -591,9 +601,11 @@ def rotation(db, folder, platform, now, size=30, rng=random):
 
 
 def refresh_rotation(db, folder, platform, now, size=30, rng=random, force=False):
-    """Drop everything not uploaded yet from this month's pool and pick `size` new videos from `folder`."""
+    """Drop everything not uploaded yet from this month's pool and pick `size` new videos from `folder`, numbered
+    1 to `size`. Uploaded entries stay in the list, greyed out, but leave the upload folder."""
     month = now.strftime('%Y-%m')
     db.execute('DELETE FROM rotation WHERE platform=? AND month=? AND post IS NULL', (platform, month))
+    db.execute('UPDATE rotation SET number=NULL WHERE platform=? AND month=?', (platform, month))
     fill_rotation(db, folder, platform, month, size, rng, force)
 
 
@@ -639,12 +651,13 @@ def entry_files(db, item, now):
 
 
 def rotation_copies(db, platform, month):
-    """[(file name in the month's folder, original, its fingerprint)] for a pool: each clip under its entry's
-    shuffled number, its teaser under the same number with a T ("12.mp4", "12T.mp4")."""
+    """[(file name in the month's folder, original, its fingerprint)] for the entries still to upload: each clip
+    under its entry's shuffled number, its teaser under the same number with a T ("12.mp4", "12T.mp4")."""
     copies, seen = [], {}
     for row in db.execute("""SELECT r.number, c.fp, c.folder, c.name, c.parent FROM rotation r
             JOIN clips c ON c.fp=r.fp OR c.parent=r.fp
-            WHERE r.platform=? AND r.month=? AND c.missing=0 ORDER BY r.number, c.parent IS NOT NULL, c.name""",
+            WHERE r.platform=? AND r.month=? AND r.post IS NULL AND r.number IS NOT NULL AND c.missing=0
+            ORDER BY r.number, c.parent IS NOT NULL, c.name""",
                           (platform, month)).fetchall():
         source = Path(row['folder']) / row['name']
         stem = f"{row['number']}{'T' if row['parent'] else ''}"

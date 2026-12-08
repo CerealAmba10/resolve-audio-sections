@@ -271,6 +271,7 @@ img.thumb:not([src]), .detail img:not([src]) { content: linear-gradient(var(--su
 .label-add { display: flex; gap: 16px; flex-wrap: wrap; align-items: end; }
 .label-add .check { margin: 0 0 6px; }
 #label-name { width: 220px; }
+#label-list li.exclude .tag { text-decoration: line-through; color: var(--ink-2); }
 .manual-list li.done:hover { opacity: 0.75; }
 .manual-list .actions-cell { display: flex; gap: 6px; }
 .tags { display: flex; gap: 6px; margin-top: 3px; }

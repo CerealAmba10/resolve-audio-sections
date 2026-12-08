@@ -295,6 +295,28 @@ class FolderTests(unittest.TestCase):
         library.refresh_rotation(self.db, folder, 'Instagram', december, force=True)  # repeats only when asked for
         self.assertEqual(sum(1 for p in library.rotation(self.db, folder, 'Instagram', december) if not p['uploaded']), 30)
 
+    def test_new_rotation_gives_exactly_the_number_asked_for(self):
+        self.fill([f'v{n}{t}.mp4' for n in range(80) for t in ('', 'T')] + ['v_promo NOPE 1.mp4', 'v_promo NOPE 1T.mp4'])
+        library.scan(self.db, self.folder)
+        folder = str(self.folder.resolve())
+        pool = library.rotation(self.db, folder, 'Instagram', NOW, size=20)
+        library.mark_uploaded(self.db, [p['id'] for p in pool[:12]], NOW)  # some uploaded mid-month
+        library.refresh_rotation(self.db, folder, 'Instagram', NOW, size=50)
+        pool = library.rotation(self.db, folder, 'Instagram', NOW)
+        queued = [p for p in pool if not p['uploaded']]
+        self.assertEqual((len(queued), sorted(p['number'] for p in queued)), (50, list(range(1, 51))))
+        self.assertTrue(all(p['number'] is None for p in pool if p['uploaded']))  # uploaded ones give their numbers up
+        target = library.rotation_folder(self.db, 'Instagram', NOW)
+        self.assertEqual(sorted(p.name for p in target.iterdir() if 'T' not in p.stem),
+                         sorted(f'{n}.mp4' for n in range(1, 51)))  # 50 asked for: 50 clips, 1 to 50, each with its teaser
+        self.assertEqual(len(list(target.iterdir())), 100)
+
+        library.save_label(self.db, 'nope', 0, exclude=True)  # an exclude label: never picked, not even with force
+        self.assertEqual(library.labels(self.db)[0]['exclude'], 1)
+        library.save_label(self.db, 'Other', 100)  # exclude labels take no share
+        library.refresh_rotation(self.db, folder, 'Instagram', NOW, size=200, force=True)
+        self.assertFalse(any('NOPE' in p['name'] for p in library.rotation(self.db, folder, 'Instagram', NOW)))
+
     def test_labels_take_their_share_of_the_pool(self):
         names = [f'NSFW {n}{t}.mp4' for n in range(30) for t in ('', 'T')]  # 30 clips with teasers
         names += [f'SFW {n}.mp4' for n in range(10)] + ['sfw12.mp4', 'Beach SFW.mov']  # 12 SFW, none with a teaser
@@ -358,11 +380,10 @@ class FolderTests(unittest.TestCase):
         library.mark_uploaded(self.db, [gym], NOW)
         self.db.execute('DELETE FROM rotation WHERE id != ?', (gym,))  # the other two leave the pool...
         self.db.execute("INSERT INTO rotation(folder, platform, month, fp, number) SELECT folder, 'Instagram', '2026-10', fp, ? "
-                        "FROM clips WHERE name='Solo.mp4'", (3 - n if n != 2 else 1,))  # ...and another clip takes a freed number
+                        "FROM clips WHERE name='Solo.mp4'", (n,))  # ...and another clip takes the uploaded one's number
         library.rotation_folder(self.db, 'Instagram', NOW)
-        taken = 3 - n if n != 2 else 1
-        self.assertEqual({p.name for p in target.iterdir()}, {f'{n}.mp4', f'{n}T.mp4', f'{taken}.mp4'})
-        self.assertEqual((target / f'{taken}.mp4').read_bytes(), b'Solo.mp4')  # not the clip that had that number before
+        self.assertEqual({p.name for p in target.iterdir()}, {f'{n}.mp4'})  # uploaded entries leave the folder
+        self.assertEqual((target / f'{n}.mp4').read_bytes(), b'Solo.mp4')  # not the clip that had that number before
         library.unmark_uploaded(self.db, [gym])
         (target / 'my notes.txt').write_text('mine')
         self.assertEqual(library.scan(self.db, self.folder), 7)  # the copies aren't new clips

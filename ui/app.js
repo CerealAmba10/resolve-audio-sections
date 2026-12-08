@@ -427,13 +427,18 @@ async function loadManual() {
 
 function renderLabels() {
   const left = 100 - manual.labels.reduce((sum, l) => sum + l.percent, 0);
-  $('label-list').replaceChildren(...manual.labels.map(l => el('li', {},
+  $('label-list').replaceChildren(...manual.labels.map(l => el('li', {class: l.exclude ? 'exclude' : ''},
     el('span', {class: 'tag'}, l.name),
-    el('span', {}, `${l.percent}% of the picks`),
-    el('span', {class: 'muted'}, l.solo ? 'teaser not needed' : 'needs a teaser'),
-    el('span', {class: 'muted'}, `${l.available} ready in this folder`),
+    el('span', {}, l.exclude ? 'Never picked' : `${l.percent}% of the picks`),
+    el('span', {class: 'muted'}, l.exclude ? '' : l.solo ? 'teaser not needed' : 'needs a teaser'),
+    el('span', {class: 'muted'}, l.exclude ? `${l.available} kept out in this folder` : `${l.available} ready in this folder`),
     el('button', {class: 'ghost small', 'aria-label': `Remove the ${l.name} label`,
-      onclick: run(async () => { await api('/api/labels/remove', {id: l.id}); await loadManual(); })}, 'Remove'))),
+      onclick: run(async () => {
+        if (!confirm(`Remove the ${l.name} label? Clips already picked stay; it stops applying from the next New rotation.`)) return;
+        await api('/api/labels/remove', {id: l.id});
+        await loadManual();
+        toast(`Removed the ${l.name} label.`);
+      })}, 'Remove label'))),
     ...(manual.labels.length ? [el('li', {class: 'muted'}, el('span'), el('span', {}, `${left}% of the picks`), el('span', {}, 'clips with no label'))] : []));
 }
 
@@ -444,7 +449,7 @@ function renderManual() {
   $('manual-summary').textContent = `${manual.month}${source ? ` · from ${source.split(/[\\/]/).pop()}` : ''}` +
     ` · ${done} of ${manual.items.length} entries uploaded`;
   const rows = manual.items.filter(i => !manual.show || (manual.show === 'uploaded') === !!i.uploaded)
-    .sort((a, b) => a.number - b.number);  // the order the upload folder shows them in
+    .sort((a, b) => !!a.uploaded - !!b.uploaded || (a.number || 0) - (b.number || 0));  // queued in upload-folder order, uploaded last
   $('manual-list').replaceChildren(...rows.map(i => {
     const name = baseName(i.name);
     const month = i.uploaded && new Date(i.uploaded.replace(' ', 'T')).toLocaleDateString('en-US', {month: 'long', year: 'numeric'});
@@ -879,12 +884,18 @@ $('manual-unmark').onclick = run(() => unmarkUploaded(manualPicked(true)));
 for (const type of ['dragover', 'drop']) window.addEventListener(type, e => e.preventDefault());
 $('label-form').onsubmit = run(async e => {
   e.preventDefault();
-  await api('/api/labels', {name: $('label-name').value, percent: $('label-percent').value, solo: $('label-solo').checked});
+  await api('/api/labels', {name: $('label-name').value, percent: $('label-percent').value, solo: $('label-solo').checked,
+                            exclude: $('label-kind').value === 'exclude'});
   $('label-name').value = '';
   $('label-solo').checked = false;
   await loadManual();
   toast('Label saved. It applies from the next New rotation.');
 });
+$('label-kind').onchange = () => {
+  const exclude = $('label-kind').value === 'exclude';
+  $('label-percent-field').hidden = exclude;
+  $('label-solo-field').hidden = exclude;
+};
 $('manual-refresh').onclick = run(() => refreshRotation());
 $('manual-force').onclick = run(() => refreshRotation(true));
 $('bg-download').onclick = run(async () => { await api('/api/backgrounds/setup', {model: bgModel()}); await loadBackgrounds(); });
