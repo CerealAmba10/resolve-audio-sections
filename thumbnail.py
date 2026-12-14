@@ -265,7 +265,7 @@ def element_block(kind, spec, content, width, height, fonts):
 
 
 def compose(background, title, label, width, height, layout=None, logo=None, font_path=None, label_font=None,
-            character=None):
+            character=None, clear=None):
     """The thumbnail frame and each visible element's box {kind: (left, top, right, bottom)} in pixels.
     `label` (e.g. "TEASER: 12") and the extra text are left off when empty; fonts default to Komika Axis.
     `character` is a cut-out picture (transparent PNG) drawn over the background, behind everything else."""
@@ -293,17 +293,25 @@ def compose(background, title, label, width, height, layout=None, logo=None, fon
             # Nudge back inside the frame if the visible part would spill over an edge (three lines of text, a big logo).
             x0, y0, x1, y1 = block.getbbox() or (0, 0, block.width, block.height)
             if kind != 'character':          # a person may be cropped by the frame edge, like a photo
-                left = min(max(left, -x0), width - x1)
-                top = min(max(top, -y0), height - y1)
+                # `clear` (x, y, w, h): the visualizer's area along one edge; nothing written may reach into it
+                low_x, high_x, low_y, high_y = 0, width, 0, height
+                if clear:
+                    cx, cy, cw, ch = clear
+                    if cw >= width:
+                        low_y, high_y = (cy + ch, height) if cy == 0 else (0, cy)
+                    else:
+                        low_x, high_x = (cx + cw, width) if cx == 0 else (0, cx)
+                left = min(max(left, low_x - x0), high_x - x1)
+                top = min(max(top, low_y - y0), high_y - y1)
             frame.paste(block, (left, top), block)
             boxes[kind] = (left, top, left + block.width, top + block.height)
     return frame, boxes
 
 
 def render(background, title, label, width, height, font_path=None, label_font=None, layout=None, logo=None,
-           character=None):
+           character=None, clear=None):
     """The thumbnail frame (see compose)."""
-    return compose(background, title, label, width, height, layout, logo, font_path, label_font, character)[0]
+    return compose(background, title, label, width, height, layout, logo, font_path, label_font, character, clear)[0]
 
 
 if __name__ == '__main__':

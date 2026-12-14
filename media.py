@@ -215,7 +215,7 @@ def gpu_encoder():
 def encode(source, target, fps, frames=None, fade=0.0, thumb=None, thumb_seconds=0.0, total=None, cancel=None, strip=None, subs=None):
     """Re-encode (optionally only the first `frames` frames) with: the thumbnail picture shown for the first
     `thumb_seconds` (sound keeps playing), a fade-out over the last `fade` seconds, and the thumbnail as the
-    MP4 cover image. `thumb` must be a picture at the video's size. `strip` is a video (the audio visualizer)
+    MP4 cover image. `thumb` must be a picture at the video's size. `strip` is (video, x, y): the audio visualizer,
     laid along the bottom, over the thumbnail too. `subs` is a subtitle file (.ass, with a "fonts" folder beside
     it) burned in on top of everything."""
     # The fade-out starts `fade` before the end, so the length must be right: the frames kept, else the clip's
@@ -229,7 +229,7 @@ def encode(source, target, fps, frames=None, fade=0.0, thumb=None, thumb_seconds
         chain.append(f"{current}[1:v]overlay=0:0:enable='lt(t,{thumb_seconds:.6f})'[shown]")
         current = '[shown]'
     if strip:
-        chain.append(f'{current}[{2 if thumb else 1}:v]overlay=0:main_h-overlay_h:eof_action=pass[lined]')
+        chain.append(f'{current}[{2 if thumb else 1}:v]overlay={strip[1]}:{strip[2]}:eof_action=pass[lined]')
         current = '[lined]'
     if subs:
         # named relative to its folder (FFmpeg runs there): Windows paths need awkward escaping inside a filter
@@ -238,7 +238,7 @@ def encode(source, target, fps, frames=None, fade=0.0, thumb=None, thumb_seconds
     start = max(0.0, seconds - fade)
     chain.append(f'{current}' + (f'fade=t=out:st={start:.6f}:d={fade:.6f}' if fade > 0 else 'null') + '[v]')
     args = [tool('ffmpeg'), '-hide_banner', '-nostdin', '-v', 'error', '-protocol_whitelist', 'file,pipe', '-y',
-            '-i', str(source), *(['-i', str(thumb)] if thumb else []), *(['-i', str(strip)] if strip else []),
+            '-i', str(source), *(['-i', str(thumb)] if thumb else []), *(['-i', str(strip[0])] if strip else []),
             '-filter_complex', ';'.join(chain),
             '-map', '[v]', '-map', '0:a?', *(['-af', f'afade=t=out:st={start:.6f}:d={fade:.6f}'] if fade > 0 else []),
             *(['-frames:v:0', str(frames), '-t', f'{seconds:.6f}'] if frames else []),

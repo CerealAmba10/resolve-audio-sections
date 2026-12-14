@@ -215,6 +215,9 @@ class Editor:
         self.visualizer = ttk.Combobox(bars, state='readonly', width=34, values=[label for _, label in VISUALIZER])
         self.visualizer.current([key for key, _ in VISUALIZER].index(self.settings.get('visualizer', 'off')))
         self.visualizer.pack(side='left', padx=(6, 0))
+        from visualizer import look_of, style_window
+        self.visualizer_look = look_of(self.settings.get('visualizer_style'))
+        ttk.Button(bars, text='Style…', command=lambda: style_window(self.win, self.visualizer_look)).pack(side='left', padx=(6, 0))
         self.subtitles = tk.BooleanVar(value=self.settings.get('subtitles', False))
         ttk.Checkbutton(extras, text='Add subtitles (its engine comes with Check for updates)',
                         variable=self.subtitles).pack(anchor='w')
@@ -1100,6 +1103,8 @@ class Editor:
                 self.back_from_review(thumb)
 
             self.win.withdraw()
+            # the thumbnail editor shows (and keeps text out of) where the visualizer will be
+            thumb['visualizer'] = dict(mode=VISUALIZER[self.visualizer.current()][0], look=dict(self.visualizer_look))
             screencaps = self.screencaps()
             if action == 'thumbnails':
                 return ThumbnailReview(self.win, jobs, thumb, keep_edits, keep_edits, finish_label='Done', screencaps=screencaps)
@@ -1135,7 +1140,7 @@ class Editor:
         roles.update({t['name'] or f"A{t['index']}": t['role'].get() for t in self.tracks})
         self.settings.update({key: self.setting(key) for key in d.DEFAULTS}, roles=roles, pauses=self.pauses.get(),
                              whole=self.whole.get(), whole_teaser=self.whole_teaser.get(), gpu=self.gpu.get(),
-                             visualizer=visualizer, subtitles=self.subtitles.get(),
+                             visualizer=visualizer, visualizer_style=dict(self.visualizer_look), subtitles=self.subtitles.get(),
                              subtitle_style=self.subtitle_style.get().strip(), subtitle_colours=dict(self.subtitle_colours),
                              auto_still=self.auto_still.get())
         self.cancel.set()
@@ -1144,7 +1149,7 @@ class Editor:
                             thumb=thumb, queue_only=self.queue_only,
                             fade=self.setting('fade'), clip_fade=self.setting('clip_fade'), jobs=jobs, gpu=bool(self.gpu.get()), subtitles=bool(self.subtitles.get()),
                             subtitle_style=self.subtitle_style.get().strip(), subtitle_colours=dict(self.subtitle_colours),
-                            visualizer=visualizer,
+                            visualizer=visualizer, visualizer_style=dict(self.visualizer_look),
                             timeline=self.target['name'] if self.target else None,
                             tracks={t['label']: dict(role=t['role'].get(), threshold=self.threshold(t))
                                     for t in self.tracks}))

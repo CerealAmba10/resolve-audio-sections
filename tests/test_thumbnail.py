@@ -79,13 +79,15 @@ class ThumbnailTest(unittest.TestCase):
     def test_visualizer_strip_follows_the_sound_along_the_bottom(self):
         import visualizer
         self.assertEqual(visualizer.colour(0.0), visualizer.PALETTE[0])
-        self.assertEqual(visualizer.colour(0.5), visualizer.PALETTE[2])
+        self.assertEqual(visualizer.colour(1 / 3), visualizer.PALETTE[1])
+        self.assertEqual(visualizer.colour(2 / 3), visualizer.PALETTE[2])
         self.assertEqual(visualizer.colour(1.0), visualizer.PALETTE[0])             # the cycle closes
         clip = self.folder / 'tone.mp4'       # one second of silence, then a loud tone
         subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=gray:s=320x180:r=24:d=3', '-f', 'lavfi', '-i',
                         "aevalsrc='if(gt(t,1),0.6*sin(2*PI*440*t),0)':d=3", '-c:v', 'libx264', '-c:a', 'aac', str(clip)], check=True)
-        strip = visualizer.render_strip(clip, self.folder / 'strip.mp4', 320, 30, Fraction(24))
-        self.assertAlmostEqual(media.duration(strip), 3.0, delta=0.3)
+        strip = visualizer.render_strip(clip, self.folder / 'strip.mkv', 320, 180, Fraction(24), look=dict(size=16.7))
+        self.assertEqual(strip[1:], (0, 150))
+        self.assertAlmostEqual(media.duration(strip[0]), 3.0, delta=0.3)
         out = self.folder / 'lined.mp4'
         media.encode(clip, out, Fraction(24), None, 0.0, None, 0.0, total=72, strip=strip)
 
@@ -197,6 +199,43 @@ class ThumbnailTest(unittest.TestCase):
         self.assertEqual(frame.getpixel((round(0.8 * 640), round(0.8 * 360))), (255, 200, 0))   # logo centred there
         hidden = thumbnail.layout_with(layout, logo=dict(visible=False))
         self.assertNotIn('logo', thumbnail.compose(self.background, 'Hello', '', 640, 360, hidden, logo)[1])
+
+    def test_text_stays_above_the_visualizer_strip(self):
+        layout = thumbnail.layout_with(text=dict(value='PUBLIC', x=0.2, y=0.95))
+        free = thumbnail.compose(self.background, 'Title', '', 640, 360, layout)[1]['text']
+        lifted = thumbnail.compose(self.background, 'Title', '', 640, 360, layout, clear=(0, 300, 640, 60))[1]['text']
+        self.assertGreater(free[3], 300)
+        self.assertLessEqual(lifted[3], 300 + (lifted[3] - lifted[1]) * 0.35)          # moved up, clear of the strip
+        self.assertEqual(lifted[0], free[0])
+        side = thumbnail.layout_with(text=dict(value='PUBLIC', x=0.97, y=0.5))
+        pushed = thumbnail.compose(self.background, '', '', 640, 360, side, clear=(560, 0, 80, 360))[1]['text']
+        self.assertLessEqual(pushed[2], 560 + (pushed[2] - pushed[0]) * 0.35)        # kept left of a right-edge visualizer
+
+    @unittest.skipUnless(shutil.which('ffmpeg'), 'needs ffmpeg on PATH')
+    def test_visualizer_on_a_side_edge_is_see_through_with_base_to_peak_colours(self):
+        import visualizer
+        look = dict(style='thin', edge='right', size=20, background='clear', mode='base', glow=False,
+                    colours=['#ff0000', '#0000ff'])
+        self.assertEqual(visualizer.area(320, 180, look), (256, 0, 64, 180))
+        frame = visualizer.placed(visualizer.frame_of([1.0] * 12, 0.0, 180, 64, visualizer.look_of(look)), 'right')
+        self.assertEqual(frame.size, (64, 180))
+        bar = [frame.getpixel((x, 97)) for x in range(64)]          # across one bar
+        lit = [p for p in bar if p[3] > 200]
+        self.assertGreater(lit[-1][0], lit[-1][2])                                   # red at the base (the right edge)
+        self.assertGreater(lit[0][2], lit[0][0])                                     # blue at the peak, towards the middle
+        self.assertTrue(any(frame.getpixel((x, y))[3] == 0 for x in range(64) for y in range(180)))   # see-through between
+        clip = self.folder / 'tone2.mp4'
+        subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=gray:s=320x180:r=24:d=2', '-f', 'lavfi', '-i',
+                        'sine=frequency=440:duration=2', '-c:v', 'libx264', '-c:a', 'aac', str(clip)], check=True)
+        strip = visualizer.render_strip(clip, self.folder / 'side.mkv', 320, 180, Fraction(24), look=look)
+        out = self.folder / 'side.mp4'
+        media.encode(clip, out, Fraction(24), None, 0.0, None, 0.0, total=48, strip=strip)
+        subprocess.run(['ffmpeg', '-v', 'error', '-y', '-ss', '1', '-i', str(out), '-frames:v', '1', str(self.folder / 's.png')], check=True)
+        shot = Image.open(self.folder / 's.png').convert('RGB')
+        self.assertTrue(all(abs(c - 128) < 30 for c in shot.getpixel((100, 90))))     # the clip untouched away from the edge
+        edge = [shot.getpixel((x, y)) for x in range(260, 320) for y in range(0, 180, 3)]
+        self.assertTrue(any(abs(p[0] - 128) < 20 and abs(p[2] - 128) < 20 for p in edge))   # grey shows through the gaps
+        self.assertTrue(any(p[0] > 180 and p[2] < 120 for p in edge))                 # and red bars sit on it
 
     def test_extra_text_takes_ten_lines_and_stays_in_frame(self):
         def text_box(value, kind='text'):

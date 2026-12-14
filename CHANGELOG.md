@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.39
+
+- With the audio visualizer on, the thumbnail's text is moved up so it stays above the visualizer strip instead of
+  being covered by it.
+- Visualizer style (the Style… button beside Audio visualizer): six looks (neon bars, mirrored bars, thin bars,
+  LED equalizer, wave line, filled spectrum); any edge of the screen; black or transparent background; size; your
+  own list of colours, shown from the base to the peaks, as a rotating gradient, or as one cycling colour; glow;
+  and a live preview.
+- With the visualizer on, the thumbnail editor outlines its area in red and keeps text out of it (turn the outline
+  off in the style window).
+
 ## 1.38
 
 - "Burn in subtitles" is now called "Add subtitles".

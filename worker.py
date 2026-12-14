@@ -135,30 +135,32 @@ def finish_clip(batch, job, cancel=None, home=None):
 
 def _finish_clip(batch, job, full, frames, fps, output, thumb, seconds, folder, cancel=None, home=None):
     teaser_thumb = full_thumb = None
+    # The audio visualizer: on every clip, or only where the thumbnail stands in for the video.
+    wanted = batch.get('visualizer', 'off')
+    lined = wanted == 'all' or (wanted == 'still' and thumb and job.get('thumb_all'))
     if thumb:
         width, height = video_size(full)
+        from visualizer import area
         label = job.get('label') or ('' if job.get('whole') else f"TEASER: {job['teaser_index']}")
         layout = for_job(job.get('layout') or thumb.get('layout'), job)
         teaser_thumb, full_thumb = folder / (job['teaser'] + '.png'), folder / (job['name'] + '.png')
         fonts = dict(font_path=thumb.get('title_font') or None, label_font=thumb.get('label_font') or None,
-                     layout=layout, logo=thumb.get('logo') or None, character=job.get('character') or None)
+                     layout=layout, logo=thumb.get('logo') or None, character=job.get('character') or None,
+                     clear=area(width, height, batch.get('visualizer_style')) if lined else None)   # text stays clear of it
         background = job.get('background') or thumb['background']
         if not job.get('skip_teaser'):
             render_thumbnail(background, job.get('title', ''), label, width, height, **fonts).save(teaser_thumb)
         render_thumbnail(background, job.get('title', ''), label if thumb.get('full_label') or job.get('whole') else '',
                          width, height, **fonts).save(full_thumb)
     teaser = output / (job['teaser'] + '.mp4')
-    # The audio visualizer: on every clip, or only where the thumbnail stands in for the video.
-    wanted = batch.get('visualizer', 'off')
     scratch = strip = subs = None
-    lined = wanted == 'all' or (wanted == 'still' and thumb and job.get('thumb_all'))
     if lined or batch.get('subtitles'):
         scratch = Path(tempfile.mkdtemp(prefix='audio-sections-extras-'))
         width, height = video_size(full)
     try:
         if lined:
             from visualizer import render_strip
-            strip = render_strip(full, scratch / 'strip.mp4', width, max(2, height // 12 * 2), fps, cancel)
+            strip = render_strip(full, scratch / 'strip.mkv', width, height, fps, cancel, batch.get('visualizer_style'))
         if batch.get('subtitles'):
             # Words are recognised from the untouched clip and burned into it and its teaser, above the visualizer.
             import subtitles
@@ -166,7 +168,7 @@ def _finish_clip(batch, job, full, frames, fps, output, thumb, seconds, folder, 
             if words or sounds:
                 subs = scratch / 'subs.ass'
                 colour = for_job(job.get('layout') or (thumb or {}).get('layout'), job)['title']['fill'] if thumb else '#fe4ec8'
-                subtitles.write(words, subs, width, height, lift=max(2, height // 12 * 2) if strip else 0, highlight=colour,
+                subtitles.write(words, subs, width, height, lift=lift_for(strip, width, height, batch) if strip else 0, highlight=colour,
                                 font_path=(thumb or {}).get('title_font') or None, sounds=sounds,
                                 look=textplus.read(batch['subtitle_style']) if batch.get('subtitle_style') else None,
                                 colours=batch.get('subtitle_colours'))
@@ -185,6 +187,12 @@ def _finish_clip(batch, job, full, frames, fps, output, thumb, seconds, folder, 
             shutil.rmtree(scratch, ignore_errors=True)
     if frames is not None and frames != job['frames']:
         return f"{full.name}: {frames} frames rendered, {job['frames']} expected."
+
+
+def lift_for(strip, width, height, batch):
+    """How far subtitles move up: past the visualizer when it runs along the bottom."""
+    from visualizer import area, look_of
+    return area(width, height, batch.get('visualizer_style'))[3] if look_of(batch.get('visualizer_style'))['edge'] == 'bottom' else 0
 
 
 QUEUED_NOTE = ('\n\nAudio Sections opens in Resolve when these are done. Click Stop to open it now; '

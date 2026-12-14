@@ -190,7 +190,14 @@ class ThumbnailReview:
         job = self.jobs[n]
         return compose(self.background_of(n), job['title'], self.label_of(n), width, height,
                        for_job(self.layout_of(n), job), self.thumb.get('logo') or None, self.thumb.get('title_font') or None,
-                       self.thumb.get('label_font') or None, job.get('character'))
+                       self.thumb.get('label_font') or None, job.get('character'), self.visualizer_area(n, width, height))
+
+    def visualizer_area(self, n, width, height):
+        """Where the audio visualizer will cover this thumbnail (x, y, w, h), or None when it is off for it."""
+        wanted = self.thumb.get('visualizer') or {}
+        if wanted.get('mode') == 'all' or (wanted.get('mode') == 'still' and self.jobs[n].get('thumb_all')):
+            from visualizer import area
+            return area(width, height, wanted.get('look'))
 
     def targets(self):
         """The thumbnails an action applies to: all of them, or the selected ones."""
@@ -481,6 +488,10 @@ class ThumbnailReview:
         box = self.boxes.get(self.kind.get())
         if box:
             self.view.create_rectangle(*box, outline='#4fb3ff', dash=(4, 3), width=2)
+        covered = self.visualizer_area(self.current, VIEW_W, VIEW_H)
+        if covered and (self.thumb.get('visualizer') or {}).get('look', {}).get('outline', True):
+            x, y, w, h = covered      # the most the visualizer can take up; text is kept out of it
+            self.view.create_rectangle(x + 1, y + 1, x + w - 2, y + h - 2, outline='#ff2b2b', dash=(6, 4), width=2)
 
     def draw_tiles(self):
         """Draw one list tile per tick so a long batch fills in without freezing the window."""
