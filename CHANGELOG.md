@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.37
+
+- Subtitles also show human sounds that are not words, such as [LAUGHS], [MOANS], [GROANS], [SIGHS], [GASPS] and
+  [PANTING], in light blue between the spoken words. Check for updates offers the sound tagger it needs (75 MB)
+  along with the speech download; subtitles work without it, just without these tags.
+- Subtitle look from Text+: under Burn in subtitles, pick a Text+ saved as a .setting file (or a Text+ node copied
+  in Fusion and pasted into a text file) and the subtitles take its font, fill colour, outline and shadow. Left
+  empty, they keep the thumbnail's look.
+- Subtitle colours: swatches under Burn in subtitles set the text, the word being spoken, the outline, the shadow
+  and the sound tags. Spoken starts as the thumbnail title's colour.
+
 ## 1.36
 
 - Audio visualizer: a strip of glowing bars along the bottom of the video that follows the sound, its colour

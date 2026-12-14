@@ -19,6 +19,7 @@ from tkinter import messagebox, ttk
 
 import detection as d
 import media
+import textplus
 import theme
 from editor import Editor
 import updater
@@ -161,12 +162,14 @@ def _finish_clip(batch, job, full, frames, fps, output, thumb, seconds, folder, 
         if batch.get('subtitles'):
             # Words are recognised from the untouched clip and burned into it and its teaser, above the visualizer.
             import subtitles
-            words = subtitles.transcribe(full, home, cancel)
-            if words:
+            words, sounds = subtitles.transcribe(full, home, cancel)
+            if words or sounds:
                 subs = scratch / 'subs.ass'
                 colour = for_job(job.get('layout') or (thumb or {}).get('layout'), job)['title']['fill'] if thumb else '#fe4ec8'
                 subtitles.write(words, subs, width, height, lift=max(2, height // 12 * 2) if strip else 0, highlight=colour,
-                                font_path=(thumb or {}).get('title_font') or None)
+                                font_path=(thumb or {}).get('title_font') or None, sounds=sounds,
+                                look=textplus.read(batch['subtitle_style']) if batch.get('subtitle_style') else None,
+                                colours=batch.get('subtitle_colours'))
         if not job.get('skip_teaser'):      # the whole-timeline clip only gets a teaser when asked
             make_teaser(full, teaser, job.get('teaser_frames', batch['teaser_frames']), fps, batch['fade'], teaser_thumb,
                         seconds, cancel=cancel, strip=strip, subs=subs)
@@ -285,13 +288,14 @@ class Worker:
         if not found:
             # Check for updates also fetches what the app needs beyond itself: the subtitle program and speech model.
             import subtitles
-            if subtitles.ready(self.home):
+            if subtitles.ready(self.home) and subtitles.sounds_ready(self.home):
                 return messagebox.showinfo('Check for updates', f'You have the latest version ({updater.VERSION}), and the '
                                            'subtitle engine is installed.', parent=parent)
             if getattr(self, 'speech_busy', False):
                 return messagebox.showinfo('Check for updates', 'The subtitle engine is still downloading.', parent=parent)
             if messagebox.askyesno('Check for updates', f'You have the latest version ({updater.VERSION}).\n\nSubtitles need a '
-                                   'one-time download: the speech program (44 MB) and the speech model (3.1 GB).\n\n'
+                                   'one-time download: the speech program (44 MB), the speech model (3.1 GB) and the sound tagger for laughs, '
+                                   'moans and the like (75 MB). What is already here is not downloaded again.\n\n'
                                    'Download them now? You can keep working meanwhile.', parent=parent):
                 self.download_speech()
             return
@@ -609,7 +613,7 @@ class Worker:
         try:
             if any(b.get('subtitles') for b in batches):
                 import subtitles
-                if not subtitles.ready(self.home):       # first use: fetch the speech program and model
+                if not (subtitles.ready(self.home) and subtitles.sounds_ready(self.home)):       # first use: fetch them
                     log(self.home, 'downloading the speech program and model for subtitles')
                     subtitles.ensure(self.home, lambda message, fraction: self.events.put(('speech', message)), self.cancel)
             for batch, job in [(b, j) for b in batches for j in b['jobs']]:

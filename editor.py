@@ -80,7 +80,7 @@ class Editor:
         self.win = tk.Toplevel(master)
         self.win.withdraw()       # shown once built and themed, so it never flashes white in dark mode
         self.win.title(f"Audio Sections · {timeline['name']}")
-        self.win.geometry('1280x860')
+        self.win.geometry('1280x960')
         self.win.minsize(980, 640)
         self.win.protocol('WM_DELETE_WINDOW', self.close)
         self.build(timeline)
@@ -218,6 +218,19 @@ class Editor:
         self.subtitles = tk.BooleanVar(value=self.settings.get('subtitles', False))
         ttk.Checkbutton(extras, text='Burn in subtitles (its engine comes with Check for updates)',
                         variable=self.subtitles).pack(anchor='w')
+        look = ttk.Frame(extras)
+        look.pack(anchor='w', padx=(20, 0))
+        ttk.Label(look, text='Look from a Text+ file').pack(side='left')
+        self.subtitle_style = tk.StringVar(value=self.settings.get('subtitle_style', ''))
+        ttk.Entry(look, textvariable=self.subtitle_style, width=18).pack(side='left', padx=6)
+        ttk.Button(look, text='…', width=3, command=lambda: self.pick_file(
+            self.subtitle_style, [('Text+ setting', '*.setting *.txt')])).pack(side='left')
+        # Subtitle colours, outermost in: shadow, outline, text; plus the word being spoken and the [LAUGHS] tags.
+        import subtitles
+        self.subtitle_colours = {**subtitles.COLOURS, **self.settings.get('subtitle_colours', {})}
+        self.colour_row = ttk.Frame(extras)
+        self.colour_row.pack(anchor='w', padx=(20, 0), pady=(2, 0))
+        self.show_subtitle_colours()
         self.summary = tk.StringVar(value='Scanning audio…')
         ttk.Label(out, textvariable=self.summary, wraplength=300).grid(row=3, column=0, columnspan=3, sticky='w', pady=(8, 8))
         buttons = ttk.Frame(out)
@@ -372,6 +385,23 @@ class Editor:
         notes = ([f'{backgrounds} backgrounds'] if backgrounds > 1 else []) + \
             ([f'{characters} character pictures' if characters > 1 else '1 character picture'] if characters else [])
         self.thumb_hint.configure(text=' and '.join(notes) + ', dealt at random to the thumbnails.' if notes else '')
+
+    def show_subtitle_colours(self):
+        for widget in self.colour_row.winfo_children():
+            widget.destroy()
+        for key, label in (('text', 'Text'), ('spoken', 'Spoken'), ('outline', 'Outline'), ('shadow', 'Shadow'), ('sounds', 'Sounds')):
+            ttk.Label(self.colour_row, text=label).pack(side='left')
+            colour = self.subtitle_colours[key]
+            # no colour for the spoken word means "the thumbnail title's colour"
+            tk.Button(self.colour_row, width=2, relief='solid', bd=1, background=colour or '#fe4ec8', activebackground=colour or '#fe4ec8',
+                      text='' if colour else '=', command=lambda k=key: self.pick_subtitle_colour(k)).pack(side='left', padx=(3, 8))
+
+    def pick_subtitle_colour(self, key):
+        from tkinter import colorchooser
+        chosen = colorchooser.askcolor(self.subtitle_colours[key] or '#fe4ec8', parent=self.win, title='Subtitle colour')[1]
+        if chosen:
+            self.subtitle_colours[key] = chosen
+            self.show_subtitle_colours()
 
     def show_title_colors(self):
         """Swatches of the title colours (click one to remove it); several are dealt at random to the thumbnails."""
@@ -948,6 +978,13 @@ class Editor:
             if not subtitles.ready(self.home):
                 return messagebox.showerror('Subtitles', 'The subtitle engine is not installed yet.\n\nClick Check for updates '
                                             '(bottom left) to download it, or untick Burn in subtitles.', parent=self.win)
+            if self.subtitle_style.get().strip():
+                import textplus
+                try:
+                    textplus.read(self.subtitle_style.get().strip())
+                except (OSError, ValueError) as problem:
+                    return messagebox.showerror('Subtitles', f'The Text+ file for the subtitle look could not be used:\n{problem}',
+                                                parent=self.win)
         thumb = self.thumb_settings()
         if action == 'queue':            # the same as Render, but the batch waits in the helper's queue
             self.queue_only, action = True, 'render'
@@ -1099,12 +1136,14 @@ class Editor:
         self.settings.update({key: self.setting(key) for key in d.DEFAULTS}, roles=roles, pauses=self.pauses.get(),
                              whole=self.whole.get(), whole_teaser=self.whole_teaser.get(), gpu=self.gpu.get(),
                              visualizer=visualizer, subtitles=self.subtitles.get(),
+                             subtitle_style=self.subtitle_style.get().strip(), subtitle_colours=dict(self.subtitle_colours),
                              auto_still=self.auto_still.get())
         self.cancel.set()
         self.win.destroy()
         self.on_render(dict(stem=stem, output=str(folder), fps=str(self.fps), teaser_frames=teaser_frames,
                             thumb=thumb, queue_only=self.queue_only,
                             fade=self.setting('fade'), clip_fade=self.setting('clip_fade'), jobs=jobs, gpu=bool(self.gpu.get()), subtitles=bool(self.subtitles.get()),
+                            subtitle_style=self.subtitle_style.get().strip(), subtitle_colours=dict(self.subtitle_colours),
                             visualizer=visualizer,
                             timeline=self.target['name'] if self.target else None,
                             tracks={t['label']: dict(role=t['role'].get(), threshold=self.threshold(t))

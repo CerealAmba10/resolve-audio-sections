@@ -111,11 +111,40 @@ class ThumbnailTest(unittest.TestCase):
         self.assertEqual([w['text'] for w in words], ['Um,', 'Resident', 'Evil', '2.', 'Dude'])
         self.assertEqual((words[0]['start'], words[0]['end']), (5.82, 6.88))          # lit from where it begins to the next word
         self.assertEqual([[w['text'] for w in g] for g in subtitles.groups_of(words)], [['Um,', 'Resident', 'Evil'], ['2.'], ['Dude']])
-        fonts = subtitles.write(words, self.folder / 'subs' / 'subs.ass', 1280, 720, lift=120, highlight='#fe4ec8')
+        self.assertEqual(subtitles.sound_of({'Laughter': 0.2, 'Giggle': 0.2, 'Speech': 0.9}), 'laughs')     # classes add up
+        self.assertEqual(subtitles.sound_of({'Wail, moan': 0.32, 'Breathing': 0.4}), 'moans')
+        self.assertIsNone(subtitles.sound_of({'Breathing': 0.3, 'Music': 0.8}))
+        fonts = subtitles.write(words, self.folder / 'subs' / 'subs.ass', 1280, 720, lift=120, highlight='#fe4ec8',
+                                sounds=[(12.0, 14.0, 'laughs')])
         text = (self.folder / 'subs' / 'subs.ass').read_text(encoding='utf-8')
         self.assertIn('{\\c&HC84EFE&}UM, {\\c&HFFFFFF&}RESIDENT', text)                # the spoken word in the title's pink
         self.assertIn(',145,1', text)                                                 # lifted above the visualizer strip
+        self.assertIn('0:00:12.00,0:00:14.00,Front,,0,0,0,,{\\c&HFFD87F&}[LAUGHS]', text)
         self.assertTrue(any(fonts.iterdir()))
+        subtitles.write(words, self.folder / 'subs' / 'tinted.ass', 1280, 720, sounds=[(12.0, 14.0, 'laughs')],
+                        colours=dict(text='#ffff00', spoken='#00ff00', outline='#0000ff', shadow='#ff0000', sounds='#ff00ff'))
+        tinted = (self.folder / 'subs' / 'tinted.ass').read_text(encoding='utf-8')
+        self.assertIn('Style: Back,', tinted)
+        self.assertIn(',&H00FF0000,&H500000FF,', tinted)                              # blue outline, red shadow
+        self.assertIn('{\\c&H00FF00&}UM, {\\c&H00FFFF&}RESIDENT', tinted)               # spoken green, the rest yellow
+        self.assertIn('{\\c&HFF00FF&}[LAUGHS]', tinted)
+        # a Text+ file gives the look: only what differs from Text+'s defaults is written in it
+        import textplus
+        saved = self.folder / 'look.setting'
+        saved.write_text('{ Tools = ordered() { Text1 = TextPlus { Inputs = { Font = Input { Value = "Impact", }, '
+                         'Style = Input { Value = "Regular", }, Red1 = Input { Value = 1, }, Green1 = Input { Value = 0.5, }, '
+                         'Blue1 = Input { Value = 0, }, Enabled2 = Input { Value = 1, }, Red2 = Input { Value = 0, }, '
+                         'Thickness2 = Input { Value = 0.1, }, }, }, } }', encoding='utf-8')
+        look = textplus.read(saved)
+        self.assertEqual(look, dict(font='Impact', style='Regular', fill='#ff8000', outline='#000000', thickness=0.1, shadow=None))
+        subtitles.write(words, self.folder / 'subs' / 'styled.ass', 1280, 720, look=look)
+        styled = (self.folder / 'subs' / 'styled.ass').read_text(encoding='utf-8')
+        self.assertIn('Style: Front,Impact,', styled)
+        self.assertNotIn('Style: Back', styled)
+        self.assertIn('{\\c&H0080FF&}RESIDENT', styled)                               # words not being spoken take the fill
+        with self.assertRaises(ValueError):
+            (self.folder / 'none.setting').write_text('{ Tools = {} }')
+            textplus.read(self.folder / 'none.setting')
         # a download is resumed from its partial file and kept only when the whole file matches the pinned hash
         payload = b'speech' * 1000
         part = dict(name='x.bin', size=len(payload), url='https://example.invalid/x.bin', sha256=hashlib.sha256(payload).hexdigest())

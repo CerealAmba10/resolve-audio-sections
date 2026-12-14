@@ -3,10 +3,12 @@ spoken highlighted. Recognition runs in a separate program (whisper.cpp built wi
 AMD or Intel graphics card); it and its model are downloaded once, each checked against a pinned SHA-256."""
 import hashlib
 import json
+import re
 import shutil
-import subprocess
+import tarfile
 import tempfile
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from PIL import ImageFont
@@ -20,11 +22,34 @@ ENGINE = dict(name='AudioSectionsSpeech.exe', size=44179968,
 MODEL = dict(name='ggml-large-v3.bin', size=3095033483,
              url='https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3.bin',
              sha256='64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2')
+# Human sounds that are not words (laughing, moaning, sighing...) come from a sound-event tagger: sherpa-onnx's
+# program with the CED model, each taken out of its official archive.
+TAGGER = dict(name='sound-tagger.tar.bz2', size=27600878,
+              url='https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/'
+                  'sherpa-onnx-v2.0.4-win-x64-shared-MT-Release-no-tts.tar.bz2',
+              sha256='156c0bc9d11c2e487988af145b1884e52b407930e4fbe5f0ff16fb65c7a639a8',
+              keep=('sherpa-onnx-offline-audio-tagging.exe', 'onnxruntime.dll', 'onnxruntime_providers_shared.dll'), inside='/bin/')
+SOUNDS = dict(name='sound-model.tar.bz2', size=47658399,
+              url='https://github.com/k2-fsa/sherpa-onnx/releases/download/audio-tagging-models/'
+                  'sherpa-onnx-ced-mini-audio-tagging-2024-04-19.tar.bz2',
+              sha256='bec8bfa0af2c20ec3a9e7c6dd6c92d0fb6e96d6b25370ebe7a48e7283a60a02c',
+              keep=('model.int8.onnx', 'class_labels_indices.csv'), inside='/')
+# What to write for which of the tagger's sound classes, and how sure it must be (their summed probability).
+SOUND_WORDS = (('laughs', ('Laughter', 'Giggle', 'Snicker', 'Belly laugh', 'Chuckle, chortle'), 0.35),
+               ('moans', ('Wail, moan',), 0.3), ('groans', ('Groan', 'Grunt'), 0.35), ('sighs', ('Sigh',), 0.35),
+               ('gasps', ('Gasp',), 0.35), ('panting', ('Pant',), 0.35), ('whimpers', ('Whimper',), 0.35),
+               ('crying', ('Crying, sobbing',), 0.4), ('screams', ('Screaming',), 0.4), ('coughs', ('Cough',), 0.4),
+               ('humming', ('Humming',), 0.45), ('breathing', ('Breathing',), 0.5))
+SLICE = 1.0             # seconds of sound judged at a time
+
 # Fillers and false starts are dropped unless the recogniser is shown that they belong in the text.
 VERBATIM = 'Verbatim transcript with every filler and false start: Um, uh, I- I mean, th- the, wai- wait, so- sorry, ret-, bi-, okay.'
 MARK_LAG = 0.1          # the engine's time for a word sits about this long after the word begins (checked against the sound)
 HOLD = 1.2              # a word stays lit at most this long while nothing follows it
 GROUP = 3               # words shown at a time
+# The subtitle colours, outermost in: shadow, a blue outline, a black edge, then white text. 'spoken' is the word
+# being said (pink) and 'sounds' the [LAUGHS] tags.
+COLOURS = dict(text='#ffffff', spoken='#fe4ec8', outline='#27b3ff', shadow='#000000', sounds='#7fd8ff')
 
 
 def folder(home):
@@ -33,6 +58,21 @@ def folder(home):
 
 def ready(home):
     return all((folder(home) / part['name']).is_file() for part in (ENGINE, MODEL))
+
+
+def sounds_ready(home):
+    return all((folder(home) / name).is_file() for part in (TAGGER, SOUNDS) for name in part['keep'])
+
+
+def unpack(part, archive, target):
+    """Copy only the named files out of a verified archive, never arbitrary paths."""
+    with tarfile.open(archive, 'r:bz2') as bundle:
+        for name in part['keep']:
+            matches = [m for m in bundle.getmembers() if m.isfile() and m.name.endswith(part['inside'] + name)]
+            if not matches:
+                raise ValueError(f"The download {part['name']} is missing {name}.")
+            with bundle.extractfile(matches[0]) as source, open(Path(target) / name, 'wb') as out:
+                shutil.copyfileobj(source, out)
 
 
 def fetch(part, target, progress=lambda done, size: None, cancel=None, opener=None):
@@ -76,6 +116,13 @@ def ensure(home, progress=lambda message, fraction: None, cancel=None):
         if not target.is_file():
             fetch(part, target, lambda done, size, label=label: progress(
                 f'Downloading {label}: {done / 1e6:,.0f} of {size / 1e6:,.0f} MB', done / size), cancel)
+    for part, label in ((TAGGER, 'the sound tagger'), (SOUNDS, 'the sound model')):
+        if not all((folder(home) / name).is_file() for name in part['keep']):
+            archive = folder(home) / part['name']
+            fetch(part, archive, lambda done, size, label=label: progress(
+                f'Downloading {label}: {done / 1e6:,.0f} of {size / 1e6:,.0f} MB', done / size), cancel)
+            unpack(part, archive, folder(home))
+            archive.unlink()
 
 
 def words_from(result):
@@ -95,8 +142,51 @@ def words_from(result):
             for n, (w, start) in enumerate(zip(words, starts))]
 
 
+def sound_of(scores):
+    """The sound word for one slice's {class: probability}, or None when nothing human is clear enough."""
+    best = None
+    for word, classes, least in SOUND_WORDS:
+        sure = sum(scores.get(name, 0.0) for name in classes)
+        if sure >= least and (best is None or sure > best[1]):
+            best = (word, sure)
+    return best and best[0]
+
+
+def hear_sounds(sound, home, words, cancel=None):
+    """Human sounds between the words: [(start, end, 'laughs'), ...]. The sound is judged a slice at a time (the
+    tagger takes one file per run, a few at once); slices that hold speech are left to the words."""
+    slices = Path(sound).parent / 'slices'
+    slices.mkdir()
+    cut = run([tool('ffmpeg'), '-hide_banner', '-nostdin', '-v', 'error', '-y', '-i', str(sound), '-f', 'segment',
+               '-segment_time', str(SLICE), '-c:a', 'pcm_s16le', str(slices / '%06d.wav')], timeout=3600, cancel=cancel)
+    if cut.returncode:
+        raise ValueError(f'Could not slice the sound:\n{cut.stderr[-300:]}')
+    spoken = lambda start: any(w['start'] < start + SLICE and min(w['end'], w['start'] + 0.6) > start for w in words)
+    quiet = [(n, path) for n, path in enumerate(sorted(slices.glob('*.wav'))) if not spoken(n * SLICE)]
+
+    def judge(item):
+        n, path = item
+        if cancel is not None and cancel.is_set():
+            raise Cancelled()
+        heard = run([str(folder(home) / TAGGER['keep'][0]), '--ced-model=' + str(folder(home) / 'model.int8.onnx'),
+                     '--labels=' + str(folder(home) / 'class_labels_indices.csv'), '--top-k=8', '--num-threads=1',
+                     '--print-args=false', str(path)], timeout=120)
+        scores = {name: float(sure) for name, sure in re.findall(r'name="([^"]+)", index=\d+, prob=([0-9.eE+-]+)', heard.stdout)}
+        return n, sound_of(scores)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        judged = sorted(pool.map(judge, quiet))
+    found = []
+    for n, word in judged:
+        if word:
+            if found and found[-1][2] == word and abs(found[-1][1] - n * SLICE) < 0.01:
+                found[-1] = (found[-1][0], (n + 1) * SLICE, word)       # the same sound carries on
+            else:
+                found.append((n * SLICE, (n + 1) * SLICE, word))
+    return found
+
+
 def transcribe(clip, home, cancel=None, language='en'):
-    """Recognise the speech of a clip: its words with the time each one is said."""
+    """Recognise a clip: (its words with the time each one is said, the human sounds between them)."""
     scratch = Path(tempfile.mkdtemp(prefix='audio-sections-speech-'))
     try:
         sound = scratch / 'sound.wav'
@@ -110,7 +200,8 @@ def transcribe(clip, home, cancel=None, language='en'):
                      '-nfa', '-bs', '5', '-np'], timeout=24 * 3600, cancel=cancel)
         if heard.returncode or not (scratch / 'heard.json').is_file():
             raise ValueError(f'Speech recognition failed for {Path(clip).name}:\n{heard.stderr[-600:]}')
-        return words_from(json.loads((scratch / 'heard.json').read_text(encoding='utf-8', errors='replace')))
+        words = words_from(json.loads((scratch / 'heard.json').read_text(encoding='utf-8', errors='replace')))
+        return words, hear_sounds(sound, home, words, cancel) if sounds_ready(home) else []
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
@@ -135,11 +226,21 @@ def bgr(colour):
     return f'&H{colour[5:7]}{colour[3:5]}{colour[1:3]}&'.upper()
 
 
-def write(words, target, width, height, lift=0, highlight='#fe4ec8', font_path=None):
+def write(words, target, width, height, lift=0, highlight='#fe4ec8', font_path=None, sounds=(), look=None, colours=None):
     """Save the subtitle file and return the folder holding its font. Text sits bottom centre, `lift` pixels
     up (above the visualizer strip), in the thumbnail's font: white with a black edge on a white outline,
-    the spoken word in `highlight`."""
+    the spoken word in `highlight`. `sounds` are shown as [LAUGHS] in light blue while they last.
+
+    `look` is a Text+ style (textplus.read): its font, fill colour, outline and shadow replace the thumbnail's
+    look; a font that is not installed on this computer falls back to the thumbnail's font. `colours` (see
+    COLOURS) set the text, spoken word, outline, shadow and sound-tag colours; a Text+ look's own colours win."""
     target = Path(target)
+    tint = {**COLOURS, **{k: v for k, v in (colours or {}).items() if v}}
+    highlight = tint['spoken'] or highlight
+    solid = lambda colour: '&H00' + bgr(colour)[2:-1]
+    if look:
+        from textplus import font_file
+        font_path = font_file(look['font'], look['style']) or font_path
     font_path = font_path or find_font('title')[0]
     family = ImageFont.truetype(font_path, 20).getname()[0]
     fonts = target.parent / 'fonts'
@@ -148,13 +249,22 @@ def write(words, target, width, height, lift=0, highlight='#fe4ec8', font_path=N
     size, margin = round(height * 0.072), lift + round(height * 0.035)
     style = (f'{family},{size},&H00FFFFFF,&H00FFFFFF,{{edge}},&H96000000,0,0,0,0,100,100,0,0,1,{{outline}},{{shadow}},2,40,40,'
              f'{margin},1')
+    backed = style.replace('&H96000000', '&H50' + bgr(tint['shadow'])[2:-1])
     lines = ['[Script Info]', 'ScriptType: v4.00+', f'PlayResX: {width}', f'PlayResY: {height}', '', '[V4+ Styles]',
              'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, '
              'Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, '
              'MarginV, Encoding',
-             'Style: Back,' + style.format(edge='&H00FFFFFF', outline=round(size * 0.14, 1), shadow=round(size * 0.06, 1)),
-             'Style: Front,' + style.format(edge='&H00000000', outline=round(size * 0.05, 1), shadow=0),
+             'Style: Back,' + backed.format(edge=solid(tint['outline']), outline=round(size * 0.2, 1), shadow=round(size * 0.04, 1)),
+             'Style: Front,' + style.format(edge='&H00000000', outline=round(size * 0.1, 1), shadow=0),
              '', '[Events]', 'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text']
+    plain, layers = '{\\c' + bgr(tint['text']) + '}', ('Back', 'Front')
+    if look:
+        # One layer in the Text+ colours: its fill, its outline (a thin black edge without one) and its shadow.
+        edge = '&H00' + bgr(look['outline'] or '#000000')[2:-1]
+        wide = round(size * min(0.3, look['thickness'] * 0.45), 1) if look['outline'] else round(size * 0.04, 1)
+        styled = style.replace('&H96000000', '&H00' + bgr(look['shadow'] or '#000000')[2:-1])
+        lines[7:9] = ['Style: Front,' + styled.format(edge=edge, outline=wide, shadow=round(size * 0.07, 1) if look['shadow'] else 0)]
+        plain, layers = '{\\c' + bgr(look['fill']) + '}', ('Front',)
     clean = lambda text: text.upper().replace('{', '').replace('}', '').replace('\\', '')
     groups = groups_of(words)
     for g, group in enumerate(groups):
@@ -163,9 +273,13 @@ def write(words, target, width, height, lift=0, highlight='#fe4ec8', font_path=N
             end = group[n + 1]['start'] if n + 1 < len(group) else min(limit, max(word['end'], word['start'] + 0.3))
             if end <= word['start']:
                 continue
-            lit = ' '.join(('{\\c' + bgr(highlight) + '}' if m == n else '{\\c&HFFFFFF&}') + clean(w['text'])
-                           for m, w in enumerate(group))
-            lines.append(f"Dialogue: 0,{stamp(word['start'])},{stamp(end)},Back,,0,0,0,,{' '.join(clean(w['text']) for w in group)}")
+            lit = ' '.join(('{\\c' + bgr(highlight) + '}' if m == n else plain) + clean(w['text']) for m, w in enumerate(group))
+            if 'Back' in layers:
+                lines.append(f"Dialogue: 0,{stamp(word['start'])},{stamp(end)},Back,,0,0,0,,{' '.join(clean(w['text']) for w in group)}")
             lines.append(f"Dialogue: 1,{stamp(word['start'])},{stamp(end)},Front,,0,0,0,,{lit}")
+    for start, end, word in sounds:
+        if 'Back' in layers:
+            lines.append(f'Dialogue: 0,{stamp(start)},{stamp(end)},Back,,0,0,0,,[{clean(word)}]')
+        lines.append(f'Dialogue: 1,{stamp(start)},{stamp(end)},Front,,0,0,0,,' + '{\\c' + bgr(tint['sounds']) + '}' + f'[{clean(word)}]')
     target.write_text('\n'.join(lines) + '\n', encoding='utf-8')
     return fonts
