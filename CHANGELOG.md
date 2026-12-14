@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.36
+
+- Audio visualizer: a strip of glowing bars along the bottom of the video that follows the sound, its colour
+  cycling pink, purple and light blue on black. Under Output choose Off, On clips shown as their thumbnail, or
+  On every clip; teasers get it too.
+- Subtitles: Burn in subtitles under Output recognises the speech of each clip and burns it in a few words at a
+  time in the thumbnail's font, the word being spoken in the title colour; fillers ("um") and cut-off words are
+  kept. Recognition runs on the graphics card (NVIDIA, AMD or Intel). Check for updates offers the one-time
+  download it needs: the speech program (44 MB) and the speech model (3.1 GB).
+
 ## 1.35
 
 - Teaser reel: Open as timeline in Resolve puts the chosen teasers, in your order and with their fades, on a new

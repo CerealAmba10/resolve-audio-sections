@@ -75,6 +75,68 @@ class ThumbnailTest(unittest.TestCase):
         self.assertLess(max(frames[2.0]), 60)                               # black where one fades out and the next in
         self.assertGreater(frames[3.0][0], 150)                             # red clip
 
+    @unittest.skipUnless(shutil.which('ffmpeg'), 'needs ffmpeg on PATH')
+    def test_visualizer_strip_follows_the_sound_along_the_bottom(self):
+        import visualizer
+        self.assertEqual(visualizer.colour(0.0), visualizer.PALETTE[0])
+        self.assertEqual(visualizer.colour(0.5), visualizer.PALETTE[2])
+        self.assertEqual(visualizer.colour(1.0), visualizer.PALETTE[0])             # the cycle closes
+        clip = self.folder / 'tone.mp4'       # one second of silence, then a loud tone
+        subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=gray:s=320x180:r=24:d=3', '-f', 'lavfi', '-i',
+                        "aevalsrc='if(gt(t,1),0.6*sin(2*PI*440*t),0)':d=3", '-c:v', 'libx264', '-c:a', 'aac', str(clip)], check=True)
+        strip = visualizer.render_strip(clip, self.folder / 'strip.mp4', 320, 30, Fraction(24))
+        self.assertAlmostEqual(media.duration(strip), 3.0, delta=0.3)
+        out = self.folder / 'lined.mp4'
+        media.encode(clip, out, Fraction(24), None, 0.0, None, 0.0, total=72, strip=strip)
+
+        def lit(seconds):
+            subprocess.run(['ffmpeg', '-v', 'error', '-y', '-ss', str(seconds), '-i', str(out), '-frames:v', '1',
+                            str(self.folder / 'f.png')], check=True)
+            frame = Image.open(self.folder / 'f.png').convert('RGB')
+            upper = [frame.getpixel((x, y)) for y in range(153, 162) for x in range(320)]       # above the resting dots
+            return frame.getpixel((160, 60)), sum(1 for p in upper if max(p) > 120), max(max(p) for p in upper)
+        quiet, loud = lit(0.5), lit(2.5)
+        self.assertTrue(all(abs(c - 128) < 30 for c in quiet[0]))                    # the clip's own picture above
+        self.assertEqual(quiet[1], 0)                                               # silence: only dots at the bottom
+        self.assertGreater(loud[1], 10)                                             # a bar rises with the tone
+        self.assertGreater(loud[2], 150)                                            # bright cores
+
+    def test_subtitle_words_groups_and_download_check(self):
+        import io, hashlib, subtitles
+        heard = dict(transcription=[dict(tokens=[
+            dict(text='[_BEG_]', t_dtw=-1), dict(text=' Um', t_dtw=592), dict(text=',', t_dtw=648),
+            dict(text=' Res', t_dtw=698), dict(text='ident', t_dtw=705), dict(text=' Evil', t_dtw=716), dict(text=' 2', t_dtw=742),
+            dict(text='.', t_dtw=750), dict(text=' Dude', t_dtw=900)])])
+        words = subtitles.words_from(heard)
+        self.assertEqual([w['text'] for w in words], ['Um,', 'Resident', 'Evil', '2.', 'Dude'])
+        self.assertEqual((words[0]['start'], words[0]['end']), (5.82, 6.88))          # lit from where it begins to the next word
+        self.assertEqual([[w['text'] for w in g] for g in subtitles.groups_of(words)], [['Um,', 'Resident', 'Evil'], ['2.'], ['Dude']])
+        fonts = subtitles.write(words, self.folder / 'subs' / 'subs.ass', 1280, 720, lift=120, highlight='#fe4ec8')
+        text = (self.folder / 'subs' / 'subs.ass').read_text(encoding='utf-8')
+        self.assertIn('{\\c&HC84EFE&}UM, {\\c&HFFFFFF&}RESIDENT', text)                # the spoken word in the title's pink
+        self.assertIn(',145,1', text)                                                 # lifted above the visualizer strip
+        self.assertTrue(any(fonts.iterdir()))
+        # a download is resumed from its partial file and kept only when the whole file matches the pinned hash
+        payload = b'speech' * 1000
+        part = dict(name='x.bin', size=len(payload), url='https://example.invalid/x.bin', sha256=hashlib.sha256(payload).hexdigest())
+        target = self.folder / 'speech' / 'x.bin'
+        target.parent.mkdir(exist_ok=True)
+        (target.parent / 'x.bin.part').write_bytes(payload[:2500])
+        asked = []
+
+        def opener(request):
+            asked.append(request.headers.get('Range'))
+            reply = io.BytesIO(payload[2500:])
+            reply.status = 206
+            reply.__enter__, reply.__exit__ = lambda: reply, lambda *a: None
+            return reply
+        subtitles.fetch(part, target, opener=opener)
+        self.assertEqual((asked, target.read_bytes()), (['bytes=2500-'], payload))
+        (target.parent / 'y.bin.part').write_bytes(b'wrong')
+        with self.assertRaises(ValueError):
+            subtitles.fetch(dict(part, name='y.bin', size=5), target.parent / 'y.bin', opener=opener)
+        self.assertFalse((target.parent / 'y.bin').exists())
+
     def test_colours_filter_and_character(self):
         person = self.folder / 'person.png'
         cutout = Image.new('RGBA', (200, 400), (0, 0, 0, 0))

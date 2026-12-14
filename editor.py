@@ -18,6 +18,7 @@ from thumbnail import changed_at, layout_with
 ROLES = ('Primary', 'Background')
 RULER, CLIP_LANE, LANE = 22, 30, 58
 DB_MIN = -80.0
+VISUALIZER = (('off', 'Off'), ('still', 'On clips shown as their thumbnail'), ('all', 'On every clip'))
 STILL_DIFFERENCE = 6.0      # mean grey-level difference (0-255) between miniatures below which a clip's video is "still"
 COLORS = dict(bg='#1c1d21', lane='#25272d', grid='#34363d', text='#c9ccd3', dim='#7c808a', primary='#4fb3ff',
               background='#5d616b', threshold='#ffb547', keep='#3ddc97', quiet='#a78bfa', short='#6b6f78', off='#a8443f', select='#ffffff')
@@ -208,6 +209,15 @@ class Editor:
         self.gpu = tk.BooleanVar(value=self.settings.get('gpu', False))
         ttk.Checkbutton(extras, text='Use the graphics card for teasers and thumbnails (faster)',
                         variable=self.gpu).pack(anchor='w')
+        bars = ttk.Frame(extras)
+        bars.pack(anchor='w', pady=(2, 0))
+        ttk.Label(bars, text='Audio visualizer').pack(side='left')
+        self.visualizer = ttk.Combobox(bars, state='readonly', width=34, values=[label for _, label in VISUALIZER])
+        self.visualizer.current([key for key, _ in VISUALIZER].index(self.settings.get('visualizer', 'off')))
+        self.visualizer.pack(side='left', padx=(6, 0))
+        self.subtitles = tk.BooleanVar(value=self.settings.get('subtitles', False))
+        ttk.Checkbutton(extras, text='Burn in subtitles (its engine comes with Check for updates)',
+                        variable=self.subtitles).pack(anchor='w')
         self.summary = tk.StringVar(value='Scanning audio…')
         ttk.Label(out, textvariable=self.summary, wraplength=300).grid(row=3, column=0, columnspan=3, sticky='w', pady=(8, 8))
         buttons = ttk.Frame(out)
@@ -933,6 +943,11 @@ class Editor:
             return messagebox.showerror('File name', 'Enter a file name without \\ / : * ? " < > |', parent=self.win)
         if not folder.is_absolute():
             return messagebox.showerror('Folder', 'Choose an output folder.', parent=self.win)
+        if self.subtitles.get() and action != 'cuts':
+            import subtitles
+            if not subtitles.ready(self.home):
+                return messagebox.showerror('Subtitles', 'The subtitle engine is not installed yet.\n\nClick Check for updates '
+                                            '(bottom left) to download it, or untick Burn in subtitles.', parent=self.win)
         thumb = self.thumb_settings()
         if action == 'queue':            # the same as Render, but the batch waits in the helper's queue
             self.queue_only, action = True, 'render'
@@ -1078,16 +1093,19 @@ class Editor:
             return 1
 
     def send_render(self, stem, folder, teaser_frames, jobs, thumb):
+        visualizer = VISUALIZER[self.visualizer.current()][0]        # read before the window is closed
         roles = dict(self.settings.get('roles', {}))
         roles.update({t['name'] or f"A{t['index']}": t['role'].get() for t in self.tracks})
         self.settings.update({key: self.setting(key) for key in d.DEFAULTS}, roles=roles, pauses=self.pauses.get(),
                              whole=self.whole.get(), whole_teaser=self.whole_teaser.get(), gpu=self.gpu.get(),
+                             visualizer=visualizer, subtitles=self.subtitles.get(),
                              auto_still=self.auto_still.get())
         self.cancel.set()
         self.win.destroy()
         self.on_render(dict(stem=stem, output=str(folder), fps=str(self.fps), teaser_frames=teaser_frames,
                             thumb=thumb, queue_only=self.queue_only,
-                            fade=self.setting('fade'), clip_fade=self.setting('clip_fade'), jobs=jobs, gpu=bool(self.gpu.get()),
+                            fade=self.setting('fade'), clip_fade=self.setting('clip_fade'), jobs=jobs, gpu=bool(self.gpu.get()), subtitles=bool(self.subtitles.get()),
+                            visualizer=visualizer,
                             timeline=self.target['name'] if self.target else None,
                             tracks={t['label']: dict(role=t['role'].get(), threshold=self.threshold(t))
                                     for t in self.tracks}))

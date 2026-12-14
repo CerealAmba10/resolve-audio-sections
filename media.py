@@ -212,10 +212,12 @@ def gpu_encoder():
     return _gpu_encoder[0]
 
 
-def encode(source, target, fps, frames=None, fade=0.0, thumb=None, thumb_seconds=0.0, total=None, cancel=None):
+def encode(source, target, fps, frames=None, fade=0.0, thumb=None, thumb_seconds=0.0, total=None, cancel=None, strip=None, subs=None):
     """Re-encode (optionally only the first `frames` frames) with: the thumbnail picture shown for the first
     `thumb_seconds` (sound keeps playing), a fade-out over the last `fade` seconds, and the thumbnail as the
-    MP4 cover image. `thumb` must be a picture at the video's size."""
+    MP4 cover image. `thumb` must be a picture at the video's size. `strip` is a video (the audio visualizer)
+    laid along the bottom, over the thumbnail too. `subs` is a subtitle file (.ass, with a "fonts" folder beside
+    it) burned in on top of everything."""
     # The fade-out starts `fade` before the end, so the length must be right: the frames kept, else the clip's
     # known length (`total`), else counted from the file.
     length = frames or total or frame_count(source)
@@ -226,10 +228,18 @@ def encode(source, target, fps, frames=None, fade=0.0, thumb=None, thumb_seconds
     if thumb and thumb_seconds > 0:
         chain.append(f"{current}[1:v]overlay=0:0:enable='lt(t,{thumb_seconds:.6f})'[shown]")
         current = '[shown]'
+    if strip:
+        chain.append(f'{current}[{2 if thumb else 1}:v]overlay=0:main_h-overlay_h:eof_action=pass[lined]')
+        current = '[lined]'
+    if subs:
+        # named relative to its folder (FFmpeg runs there): Windows paths need awkward escaping inside a filter
+        chain.append(f'{current}ass={Path(subs).name}:fontsdir=fonts[worded]')
+        current = '[worded]'
     start = max(0.0, seconds - fade)
     chain.append(f'{current}' + (f'fade=t=out:st={start:.6f}:d={fade:.6f}' if fade > 0 else 'null') + '[v]')
     args = [tool('ffmpeg'), '-hide_banner', '-nostdin', '-v', 'error', '-protocol_whitelist', 'file,pipe', '-y',
-            '-i', str(source), *(['-i', str(thumb)] if thumb else []), '-filter_complex', ';'.join(chain),
+            '-i', str(source), *(['-i', str(thumb)] if thumb else []), *(['-i', str(strip)] if strip else []),
+            '-filter_complex', ';'.join(chain),
             '-map', '[v]', '-map', '0:a?', *(['-af', f'afade=t=out:st={start:.6f}:d={fade:.6f}'] if fade > 0 else []),
             *(['-frames:v:0', str(frames), '-t', f'{seconds:.6f}'] if frames else []),
             '-c:v:0', 'ENCODER', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '320k', '-ar', '48000']
@@ -241,7 +251,8 @@ def encode(source, target, fps, frames=None, fade=0.0, thumb=None, thumb_seconds
     for encoder in ([gpu_encoder()] if use_gpu and gpu_encoder() else []) + [CPU_ENCODER]:
         # A whole-timeline clip can be hours long; allow well beyond real time before calling FFmpeg stuck.
         try:
-            result = run(args[:at] + encoder + args[at + 1:], timeout=max(3600, seconds * 4), cancel=cancel)
+            result = run(args[:at] + encoder + args[at + 1:], timeout=max(3600, seconds * 4), cancel=cancel,
+                         cwd=str(Path(subs).parent) if subs else None)
         except Cancelled:
             Path(target).unlink(missing_ok=True)
             raise
@@ -324,22 +335,22 @@ def make_reel(clips, target, fade=0.5, cancel=None, gpu=False, lead_in=False):
     raise ValueError(f'Could not make {Path(target).name}:\n{result.stderr[-800:]}')
 
 
-def make_teaser(full, teaser, frames, fps, fade, thumb=None, thumb_seconds=0.0, cancel=None):
+def make_teaser(full, teaser, frames, fps, fade, thumb=None, thumb_seconds=0.0, cancel=None, strip=None, subs=None):
     """First `frames` frames of a rendered full clip, fading out at the end, with the thumbnail at the start."""
     if Path(teaser).exists():
         raise ValueError(f'{Path(teaser).name} already exists.')
-    encode(full, teaser, fps, frames, fade, thumb, thumb_seconds, cancel=cancel)
+    encode(full, teaser, fps, frames, fade, thumb, thumb_seconds, cancel=cancel, strip=strip, subs=subs)
 
 
-def finish_full(path, frames, fps, fade=0.0, thumb=None, thumb_seconds=0.0, cancel=None):
-    """Apply the fade-out and thumbnail to a rendered full clip in place. Without a fade or a shown thumbnail
-    the picture is untouched: the cover image is just added (no re-encode)."""
+def finish_full(path, frames, fps, fade=0.0, thumb=None, thumb_seconds=0.0, cancel=None, strip=None, subs=None):
+    """Apply the fade-out, thumbnail and visualizer strip to a rendered full clip in place. Without a fade, a
+    shown thumbnail or a strip the picture is untouched: the cover image is just added (no re-encode)."""
     path = Path(path)
-    if not (fade > 0 or thumb):
+    if not (fade > 0 or thumb or strip or subs):
         return
     temporary = path.with_name(path.stem + '.finishing.mp4')
-    if fade > 0 or thumb_seconds > 0:
-        encode(path, temporary, fps, None, fade, thumb, thumb_seconds, total=frames, cancel=cancel)
+    if fade > 0 or thumb_seconds > 0 or strip or subs:
+        encode(path, temporary, fps, None, fade, thumb, thumb_seconds, total=frames, cancel=cancel, strip=strip, subs=subs)
     else:
         result = run([tool('ffmpeg'), '-hide_banner', '-nostdin', '-v', 'error', '-y', '-i', str(path), '-i', str(thumb),
                       '-map', '0:v:0', '-map', '0:a?', '-map', '1:v', '-c', 'copy', '-c:v:1', 'mjpeg', '-q:v:1', '2',

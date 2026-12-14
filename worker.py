@@ -113,7 +113,7 @@ def pieces_of(timeline):
     return d.pieces_from(items, timeline.get('markers') or [], int(timeline['start']), d.parse_fps(timeline['fps']))
 
 
-def finish_clip(batch, job, cancel=None):
+def finish_clip(batch, job, cancel=None, home=None):
     """Cut one teaser from its rendered full clip, then finish the clip (fade-out, thumbnail). Returns a warning or None.
     With a thumbnail, both files open on it for the clip's chosen seconds and get it as their cover (saved beside them
     as .png only if asked); the teaser shows "TEASER: N", the full clip only if asked."""
@@ -126,13 +126,13 @@ def finish_clip(batch, job, cancel=None):
     # The thumbnail pictures are kept beside the videos only if asked; otherwise they only feed the encodes.
     folder = Path(tempfile.mkdtemp(prefix='audio-sections-thumbs-')) if thumb and not thumb.get('save_png') else output
     try:
-        return _finish_clip(batch, job, full, frames, fps, output, thumb, seconds, folder, cancel)
+        return _finish_clip(batch, job, full, frames, fps, output, thumb, seconds, folder, cancel, home)
     finally:
         if folder != output:
             shutil.rmtree(folder, ignore_errors=True)
 
 
-def _finish_clip(batch, job, full, frames, fps, output, thumb, seconds, folder, cancel=None):
+def _finish_clip(batch, job, full, frames, fps, output, thumb, seconds, folder, cancel=None, home=None):
     teaser_thumb = full_thumb = None
     if thumb:
         width, height = video_size(full)
@@ -147,15 +147,39 @@ def _finish_clip(batch, job, full, frames, fps, output, thumb, seconds, folder, 
         render_thumbnail(background, job.get('title', ''), label if thumb.get('full_label') or job.get('whole') else '',
                          width, height, **fonts).save(full_thumb)
     teaser = output / (job['teaser'] + '.mp4')
-    if not job.get('skip_teaser'):      # the whole-timeline clip only gets a teaser when asked
-        make_teaser(full, teaser, job.get('teaser_frames', batch['teaser_frames']), fps, batch['fade'], teaser_thumb, seconds,
-                    cancel=cancel)
-    # After the teaser, so the teaser is cut from the untouched clip.
+    # The audio visualizer: on every clip, or only where the thumbnail stands in for the video.
+    wanted = batch.get('visualizer', 'off')
+    scratch = strip = subs = None
+    lined = wanted == 'all' or (wanted == 'still' and thumb and job.get('thumb_all'))
+    if lined or batch.get('subtitles'):
+        scratch = Path(tempfile.mkdtemp(prefix='audio-sections-extras-'))
+        width, height = video_size(full)
     try:
-        finish_full(full, frames or job['frames'], fps, batch.get('clip_fade', 0), full_thumb, seconds, cancel=cancel)
-    except Cancelled:
-        teaser.unlink(missing_ok=True)      # stopped halfway: without its teaser the clip is offered again, whole
-        raise
+        if lined:
+            from visualizer import render_strip
+            strip = render_strip(full, scratch / 'strip.mp4', width, max(2, height // 12 * 2), fps, cancel)
+        if batch.get('subtitles'):
+            # Words are recognised from the untouched clip and burned into it and its teaser, above the visualizer.
+            import subtitles
+            words = subtitles.transcribe(full, home, cancel)
+            if words:
+                subs = scratch / 'subs.ass'
+                colour = for_job(job.get('layout') or (thumb or {}).get('layout'), job)['title']['fill'] if thumb else '#fe4ec8'
+                subtitles.write(words, subs, width, height, lift=max(2, height // 12 * 2) if strip else 0, highlight=colour,
+                                font_path=(thumb or {}).get('title_font') or None)
+        if not job.get('skip_teaser'):      # the whole-timeline clip only gets a teaser when asked
+            make_teaser(full, teaser, job.get('teaser_frames', batch['teaser_frames']), fps, batch['fade'], teaser_thumb,
+                        seconds, cancel=cancel, strip=strip, subs=subs)
+        # After the teaser, so the teaser is cut from the untouched clip.
+        try:
+            finish_full(full, frames or job['frames'], fps, batch.get('clip_fade', 0), full_thumb, seconds, cancel=cancel,
+                        strip=strip, subs=subs)
+        except Cancelled:
+            teaser.unlink(missing_ok=True)      # stopped halfway: without its teaser the clip is offered again, whole
+            raise
+    finally:
+        if scratch:
+            shutil.rmtree(scratch, ignore_errors=True)
     if frames is not None and frames != job['frames']:
         return f"{full.name}: {frames} frames rendered, {job['frames']} expected."
 
@@ -259,7 +283,18 @@ class Worker:
         if isinstance(found, str):
             return messagebox.showerror('Check for updates', found, parent=parent)
         if not found:
-            return messagebox.showinfo('Check for updates', f'You have the latest version ({updater.VERSION}).', parent=parent)
+            # Check for updates also fetches what the app needs beyond itself: the subtitle program and speech model.
+            import subtitles
+            if subtitles.ready(self.home):
+                return messagebox.showinfo('Check for updates', f'You have the latest version ({updater.VERSION}), and the '
+                                           'subtitle engine is installed.', parent=parent)
+            if getattr(self, 'speech_busy', False):
+                return messagebox.showinfo('Check for updates', 'The subtitle engine is still downloading.', parent=parent)
+            if messagebox.askyesno('Check for updates', f'You have the latest version ({updater.VERSION}).\n\nSubtitles need a '
+                                   'one-time download: the speech program (44 MB) and the speech model (3.1 GB).\n\n'
+                                   'Download them now? You can keep working meanwhile.', parent=parent):
+                self.download_speech()
+            return
         if messagebox.askyesno('Update available', f"Audio Sections {found['version']} is available (you have "
                                f"{updater.VERSION}).\n\nUpdate now? This closes this window and restarts the helper; "
                                'anything already in Resolve, such as a cuts timeline, stays.', parent=parent):
@@ -267,6 +302,18 @@ class Worker:
                 editor.close_quietly()
                 self.cancelled()          # lets the waiting Resolve script finish cleanly
             self.install_update(found)
+
+    def download_speech(self):
+        self.speech_busy = True
+        log(self.home, 'downloading the speech program and model for subtitles')
+        def work():
+            import subtitles
+            try:
+                subtitles.ensure(self.home, lambda message, fraction: self.events.put(('speech', message)))
+                self.events.put(('speech_done', 'The subtitle engine is installed. Tick Burn in subtitles to use it.'))
+            except Exception as error:
+                self.events.put(('speech_done', f'The subtitle download stopped: {error} Click Check for updates to resume it.'))
+        threading.Thread(target=work, daemon=True).start()
 
     def install_update(self, found):
         self.stage = 'updating'
@@ -560,6 +607,11 @@ class Worker:
         so clips keep getting teasers while Resolve renders even if the script in Resolve has given up."""
         warnings = []
         try:
+            if any(b.get('subtitles') for b in batches):
+                import subtitles
+                if not subtitles.ready(self.home):       # first use: fetch the speech program and model
+                    log(self.home, 'downloading the speech program and model for subtitles')
+                    subtitles.ensure(self.home, lambda message, fraction: self.events.put(('speech', message)), self.cancel)
             for batch, job in [(b, j) for b in batches for j in b['jobs']]:
                 media.use_gpu = bool(batch.get('gpu'))
                 full = Path(batch['output']) / (job['name'] + '.mp4')
@@ -571,7 +623,7 @@ class Worker:
                     continue
                 self.events.put(('teaser', job['name']))
                 try:
-                    warning = finish_clip(batch, job, self.cancel)
+                    warning = finish_clip(batch, job, self.cancel, self.home)
                 except Cancelled:
                     break
                 except Exception as error:      # one bad clip must not stop the teasers of the rest
@@ -654,6 +706,14 @@ class Worker:
             if kind == 'progress':
                 self.progress['value'] = value[0] * 100
                 self.message.set(value[1])
+            elif kind in ('speech', 'speech_done'):          # download progress: in the open window, else the helper's
+                if kind == 'speech_done':
+                    self.speech_busy = False
+                    log(self.home, value)
+                if self.editor and self.editor.win.winfo_exists():
+                    self.editor.status.set(value)
+                else:
+                    self.message.set(value)
             elif kind == 'checked':
                 self.root.after(0, self.answer_check, value)     # dialogs never hold up the loop
             elif kind == 'update':
