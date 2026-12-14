@@ -24,7 +24,7 @@ MODEL = dict(name='ggml-large-v3.bin', size=3095033483,
              sha256='64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2')
 # Human sounds that are not words (laughing, moaning, sighing...) come from a sound-event tagger: sherpa-onnx's
 # program with the CED model, each taken out of its official archive.
-TAGGER = dict(name='sound-tagger.tar.bz2', size=27600878,
+TAGGER = dict(name='sound-tagger.tar.bz2', size=32427158,
               url='https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/'
                   'sherpa-onnx-v2.0.4-win-x64-shared-MT-Release-no-tts.tar.bz2',
               sha256='156c0bc9d11c2e487988af145b1884e52b407930e4fbe5f0ff16fb65c7a639a8',

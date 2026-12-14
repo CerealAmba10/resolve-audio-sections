@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.38
+
+- "Burn in subtitles" is now called "Add subtitles".
+- Fix the sound tagger download showing more than 100% (its expected size was wrong; the file was always checked).
+
 ## 1.37
 
 - Subtitles also show human sounds that are not words, such as [LAUGHS], [MOANS], [GROANS], [SIGHS], [GASPS] and

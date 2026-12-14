@@ -216,7 +216,7 @@ class Editor:
         self.visualizer.current([key for key, _ in VISUALIZER].index(self.settings.get('visualizer', 'off')))
         self.visualizer.pack(side='left', padx=(6, 0))
         self.subtitles = tk.BooleanVar(value=self.settings.get('subtitles', False))
-        ttk.Checkbutton(extras, text='Burn in subtitles (its engine comes with Check for updates)',
+        ttk.Checkbutton(extras, text='Add subtitles (its engine comes with Check for updates)',
                         variable=self.subtitles).pack(anchor='w')
         look = ttk.Frame(extras)
         look.pack(anchor='w', padx=(20, 0))
@@ -977,7 +977,7 @@ class Editor:
             import subtitles
             if not subtitles.ready(self.home):
                 return messagebox.showerror('Subtitles', 'The subtitle engine is not installed yet.\n\nClick Check for updates '
-                                            '(bottom left) to download it, or untick Burn in subtitles.', parent=self.win)
+                                            '(bottom left) to download it, or untick Add subtitles.', parent=self.win)
             if self.subtitle_style.get().strip():
                 import textplus
                 try:

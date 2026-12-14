@@ -295,7 +295,7 @@ class Worker:
                 return messagebox.showinfo('Check for updates', 'The subtitle engine is still downloading.', parent=parent)
             if messagebox.askyesno('Check for updates', f'You have the latest version ({updater.VERSION}).\n\nSubtitles need a '
                                    'one-time download: the speech program (44 MB), the speech model (3.1 GB) and the sound tagger for laughs, '
-                                   'moans and the like (75 MB). What is already here is not downloaded again.\n\n'
+                                   'moans and the like (80 MB). What is already here is not downloaded again.\n\n'
                                    'Download them now? You can keep working meanwhile.', parent=parent):
                 self.download_speech()
             return
@@ -314,7 +314,7 @@ class Worker:
             import subtitles
             try:
                 subtitles.ensure(self.home, lambda message, fraction: self.events.put(('speech', message)))
-                self.events.put(('speech_done', 'The subtitle engine is installed. Tick Burn in subtitles to use it.'))
+                self.events.put(('speech_done', 'The subtitle engine is installed. Tick Add subtitles to use it.'))
             except Exception as error:
                 self.events.put(('speech_done', f'The subtitle download stopped: {error} Click Check for updates to resume it.'))
         threading.Thread(target=work, daemon=True).start()
