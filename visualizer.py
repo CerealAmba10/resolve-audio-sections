@@ -12,17 +12,19 @@ from media import Cancelled, tool
 
 ROWS = 64
 CYCLE = 9.0                     # seconds for one colour cycle (Cycling) or one pass of the gradient (Rotating)
-STYLES = (('ribbon', 'Waveform ribbon'), ('bars', 'Neon bars'), ('mirrored', 'Mirrored bars'), ('thin', 'Thin bars'), ('led', 'LED equalizer'),
+STYLES = (('slim', 'Slim waveform'), ('ribbon', 'Waveform ribbon'), ('bars', 'Neon bars'), ('mirrored', 'Mirrored bars'), ('thin', 'Thin bars'), ('led', 'LED equalizer'),
           ('wave', 'Wave line'), ('filled', 'Filled spectrum'))
 EDGES = (('bottom', 'Bottom'), ('top', 'Top'), ('left', 'Left'), ('right', 'Right'))
 MODES = (('base', 'Base to peak'), ('rotate', 'Rotating gradient'), ('cycle', 'Cycling colour'))
 BACKGROUNDS = (('black', 'Black'), ('clear', 'Transparent'))
 # bars per 1280 pixels of edge, and how wide each bar is in its slot
 DENSITY = dict(bars=(36, 0.42), mirrored=(64, 0.55), thin=(128, 0.6), led=(32, 0.7), filled=(48, 0), wave=(160, 0),
-               ribbon=(240, 0))
+               ribbon=(240, 0), slim=(160, 0))
+HISTORY = ('ribbon',)             # styles that show the loudness of the last few seconds along the edge
 RIBBON_SECONDS = 4.0            # how much loudness history the ribbon shows along the edge
+PINCH = 5.0                     # how sharply the slim waveform's needles taper
 SHARP = 2                       # shapes are drawn this many times larger and scaled down, for clean smooth edges
-DEFAULT_LOOK = dict(style='ribbon', edge='bottom', size=16, background='black', colours=['#ff4fd8', '#9b5cff', '#7fd8ff'],
+DEFAULT_LOOK = dict(style='slim', edge='bottom', size=16, background='black', colours=['#ff4fd8', '#9b5cff', '#7fd8ff'],
                     mode='base', glow=True, outline=True)
 PALETTE = tuple(ImageColor.getrgb(c) for c in DEFAULT_LOOK['colours'])
 
@@ -59,8 +61,21 @@ def ramp(fraction, colours):
     return tuple(round(a + (b - a) * (x - i)) for a, b in zip(colours[i], colours[i + 1]))
 
 
-def shapes(style, values, length, thick):
-    """The shapes as a mask (white on black), `length` along the edge and `thick` deep, the edge at the bottom."""
+def curve(values, steps):
+    """`values` with `steps` points between each pair on a smooth (Catmull-Rom) curve through them, kept within 0..1."""
+    out = []
+    for n in range(len(values) - 1):
+        p0, p1, p2, p3 = (values[max(0, n - 1)], values[n], values[n + 1], values[min(len(values) - 1, n + 2)])
+        for s in range(steps):
+            t = s / steps
+            out.append(min(1.0, max(0.0, 0.5 * (2 * p1 + (p2 - p0) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t
+                                                + (3 * p1 - p0 - 3 * p2 + p3) * t ** 3))))
+    return out + values[-1:]
+
+
+def shapes(style, values, length, thick, drive=1.0):
+    """The shapes as a mask (white on black), `length` along the edge and `thick` deep, the edge at the bottom.
+    `drive` (0..1) is how loud the sound is: the slim waveform's needles are that tall."""
     mask = Image.new('L', (length, thick), 0)
     draw = ImageDraw.Draw(mask)
     foot = max(1, thick // 16)
@@ -94,6 +109,28 @@ def shapes(style, values, length, thick):
         smooth = [sum(values[max(0, n - 2):n + 3]) / len(values[max(0, n - 2):n + 3]) for n in range(count)]
         top = [(n * length / (count - 1), thick - foot - v * (thick - 2 * foot)) for n, v in enumerate(smooth)]
         draw.polygon([(0, thick)] + top + [(length, thick)], fill=255)
+    elif style == 'slim':
+        # A hairline along the edge and fine needles where the sound stands out. The outline is one continuous
+        # curve of the levels pinched to points, so as levels ease the needles grow, lean and fade without popping.
+        reach = thick - foot
+        base = max(1.0, thick * 0.012)
+        bell = (1, 4, 6, 4, 1)
+        even = [sum(w * values[min(count - 1, max(0, n + k - 2))] for k, w in enumerate(bell)) / 16 for n in range(count)]
+        # Only what stands out from its neighbourhood becomes a needle; a broad hum would otherwise fill the edge.
+        ground = [sum(even[max(0, n - 9):n + 10]) / len(even[max(0, n - 9):n + 10]) for n in range(count)]
+        raised = [math.tanh(max(0.0, (v - g - 0.01) * 9)) ** 1.3 for v, g in zip(even, ground)]
+        # the tallest level nearby (fading with distance): a needle keeps its full height only where it is the tallest
+        fine = 6
+        level = curve(raised, fine)
+        high = [max(level[max(0, (n - 1) * fine):(n + 1) * fine + 1]) for n in range(count)]
+        near = [(k, min(1.0, 2 - abs(k) / 4)) for k in range(-7, 8)]
+        crest = curve([max(high[n + k] * w for k, w in near if 0 <= n + k < count) for n in range(count)], fine)
+        # away from a crest the height falls like exp(-distance): a narrow root tapering to a fine point
+        pinched = [v * math.exp(-PINCH * math.sqrt(max(0.0, 1 - v / c))) if c > 0 else 0.0 for v, c in zip(level, crest)]
+        step = length / (len(pinched) - 1)
+        scale = 0.75 * drive * (reach - base) / max(0.3, max(pinched))   # the tallest needle is as tall as the sound is loud
+        top = [(i * step, thick - base - h * scale) for i, h in enumerate(pinched)]
+        draw.polygon([(0, thick)] + top + [(length, thick)], fill=255)
     elif style == 'filled':
         fine = max(2, length // 4)
         heights = [values[min(count - 1, int(n / fine * count))] for n in range(fine + 1)]
@@ -123,9 +160,9 @@ def paint(style, mode, colours, seconds, length, thick):
     return column.resize((length, thick), Image.NEAREST)
 
 
-def frame_of(values, seconds, length, thick, look):
+def frame_of(values, seconds, length, thick, look, drive=1.0):
     """One frame along the edge (edge at the bottom), RGBA: the shapes in their colours with a glow."""
-    mask = shapes(look['style'], values, length * SHARP, thick * SHARP).resize((length, thick), Image.LANCZOS)
+    mask = shapes(look['style'], values, length * SHARP, thick * SHARP, drive).resize((length, thick), Image.LANCZOS)
     colours = [ImageColor.getrgb(c)[:3] for c in look['colours']] or list(PALETTE)
     rgb = paint(look['style'], look['mode'], colours, seconds, length, thick)
     alpha = mask
@@ -161,7 +198,7 @@ def sample(width, height, look=None, seconds=2.0, backdrop=(70, 70, 78)):
     values = [0.25 + 0.6 * abs(math.sin(n * 0.37 + 0.8)) * (1 - n / count * 0.6) for n in range(count)]
     if look['style'] == 'wave':
         values = [0.8 * math.sin(n * 0.9) * math.sin(n / count * math.pi) for n in range(count)]
-    if look['style'] == 'ribbon':
+    if look['style'] in HISTORY:
         values = [min(1, max(0, 0.35 + 0.3 * math.sin(n * 0.21) + 0.25 * math.sin(n * 0.67 + 1) * math.sin(n * 0.05)))
                   for n in range(count)]
     picture = Image.new('RGBA', (width, height), backdrop + (255,))
@@ -182,11 +219,11 @@ def render_strip(source, target, width, height, fps, cancel=None, look=None):
     length, thick = (w, h) if look['edge'] in ('bottom', 'top') else (h, w)
     small = (length, thick)
     count = max(8, round(DENSITY[look['style']][0] * length / 1280))
-    if look['style'] == 'ribbon':
+    if look['style'] in HISTORY:
         count = max(8, round(RIBBON_SECONDS * float(fps)))          # one point per frame of history
     target = Path(target).with_suffix('.mkv')
     flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) | getattr(subprocess, 'BELOW_NORMAL_PRIORITY_CLASS', 0)
-    wave = look['style'] in ('wave', 'ribbon')
+    wave = look['style'] == 'wave' or look['style'] in HISTORY
     hearing = 8000
     listen = subprocess.Popen(
         [tool('ffmpeg'), '-hide_banner', '-nostdin', '-v', 'error', '-i', str(source)] +
@@ -200,6 +237,9 @@ def render_strip(source, target, width, height, fps, cancel=None, look=None):
          '-vf', 'format=bgra', '-c:v', 'ffv1', '-level', '3', str(target)],
         stdin=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags)
     held, frame, heard = [0.0] * count, 0, array.array('h')
+    eased, swell, drive = [[0.0] * count for _ in range(3)], [0.0, 0.0], 1.0
+    # the slim waveform's easing trails the sound, so its picture runs this many frames ahead to stay in time
+    lead, picture = round(0.05 * fps) if look['style'] == 'slim' else 0, b''
     per_frame = hearing / fps
     try:
         while True:
@@ -211,7 +251,7 @@ def render_strip(source, target, width, height, fps, cancel=None, look=None):
                 if len(raw) < 2:
                     break
                 heard.frombytes(raw[:len(raw) // 2 * 2])
-                if look['style'] == 'ribbon':
+                if look['style'] in HISTORY:
                     # this frame's loudness joins the history: about -50 dB (silence) to -5 dB (loud) as 0..1
                     now = heard[-max(1, len(raw) // 2):]
                     rms = math.sqrt(sum(v * v for v in now) / len(now)) / 32768
@@ -229,9 +269,26 @@ def render_strip(source, target, width, height, fps, cancel=None, look=None):
                     break
                 # a column's mean brightness is how far its bar reaches; bars jump up at once and sink back slowly
                 heights = Image.frombytes('L', (count, ROWS), raw).resize((count, 1), Image.BOX).tobytes()
-                values = held = [max(v / 255, was * 0.82) for v, was in zip(heights, held)]
-            draw.stdin.write(placed(frame_of(values, float(frame / fps), *small, look), look['edge']).tobytes())
+                if look['style'] == 'slim':
+                    # Where the needles stand comes from the bands, eased three times over so they do not flutter or
+                    # wobble sideways; how tall they are comes from the loudness, which follows the sound closely.
+                    # (All time-based, so it feels the same at any fps.)
+                    pace = 30 / float(fps)
+                    values = [v / 255 for v in heights]
+                    # the loudest bands: about 0.505 at -50 dB (quiet) and 0.86 at -5 dB (loud)
+                    drive = min(1.0, max(0.0, (sum(sorted(values)[-8:]) / 8 - 0.505) / 0.355))
+                    for n, was in enumerate(swell):
+                        drive = swell[n] = was + (drive - was) * (1 - (0.2 if drive > was else 0.65) ** pace)
+                    rise, settle = 1 - 0.50 ** pace, 1 - 0.92 ** pace
+                    for n, was in enumerate(eased):
+                        values = eased[n] = [w + (v - w) * (rise if v > w else settle) for v, w in zip(values, was)]
+                else:
+                    values = held = [max(v / 255, was * 0.82) for v, was in zip(heights, held)]
+            picture = placed(frame_of(values, float(frame / fps), *small, look, drive), look['edge']).tobytes()
+            if frame >= lead:
+                draw.stdin.write(picture)
             frame += 1
+        draw.stdin.write(picture * min(lead, frame))
         draw.stdin.close()
         problem = draw.stderr.read().decode('utf-8', 'replace')
         if draw.wait() or not frame:

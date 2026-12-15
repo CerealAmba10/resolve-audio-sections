@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.41
+
+- Visualizer: a Slim waveform style (now the default) like the reference: a hairline along the edge and fine needles,
+  narrow at the root and tapering to a point. They stand where the sound's pitches are and are as tall as the sound
+  is loud, rising quickly and easing away smoothly.
+
 ## 1.40
 
 - Ticking Add subtitles, or clicking Render with it ticked, now offers the subtitle engine download right there when it
