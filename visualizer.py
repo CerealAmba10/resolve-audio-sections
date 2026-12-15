@@ -12,14 +12,17 @@ from media import Cancelled, tool
 
 ROWS = 64
 CYCLE = 9.0                     # seconds for one colour cycle (Cycling) or one pass of the gradient (Rotating)
-STYLES = (('bars', 'Neon bars'), ('mirrored', 'Mirrored bars'), ('thin', 'Thin bars'), ('led', 'LED equalizer'),
+STYLES = (('ribbon', 'Waveform ribbon'), ('bars', 'Neon bars'), ('mirrored', 'Mirrored bars'), ('thin', 'Thin bars'), ('led', 'LED equalizer'),
           ('wave', 'Wave line'), ('filled', 'Filled spectrum'))
 EDGES = (('bottom', 'Bottom'), ('top', 'Top'), ('left', 'Left'), ('right', 'Right'))
 MODES = (('base', 'Base to peak'), ('rotate', 'Rotating gradient'), ('cycle', 'Cycling colour'))
 BACKGROUNDS = (('black', 'Black'), ('clear', 'Transparent'))
 # bars per 1280 pixels of edge, and how wide each bar is in its slot
-DENSITY = dict(bars=(36, 0.42), mirrored=(64, 0.55), thin=(128, 0.6), led=(32, 0.7), filled=(48, 0), wave=(160, 0))
-DEFAULT_LOOK = dict(style='bars', edge='bottom', size=16, background='black', colours=['#ff4fd8', '#9b5cff', '#7fd8ff'],
+DENSITY = dict(bars=(36, 0.42), mirrored=(64, 0.55), thin=(128, 0.6), led=(32, 0.7), filled=(48, 0), wave=(160, 0),
+               ribbon=(240, 0))
+RIBBON_SECONDS = 4.0            # how much loudness history the ribbon shows along the edge
+SHARP = 2                       # shapes are drawn this many times larger and scaled down, for clean smooth edges
+DEFAULT_LOOK = dict(style='ribbon', edge='bottom', size=16, background='black', colours=['#ff4fd8', '#9b5cff', '#7fd8ff'],
                     mode='base', glow=True, outline=True)
 PALETTE = tuple(ImageColor.getrgb(c) for c in DEFAULT_LOOK['colours'])
 
@@ -85,6 +88,12 @@ def shapes(style, values, length, thick):
                 for row in range(rows):
                     top = thick - foot - (row + 1) * (cell + gap)
                     draw.rectangle((left, top, left + width, top + cell), fill=255 if row < lit else 34)
+    elif style == 'ribbon':
+        # The loudness of the last few seconds, newest at the start of the edge: a smooth, sharp-edged shape
+        # growing from the edge, like an audio waveform seen side on.
+        smooth = [sum(values[max(0, n - 2):n + 3]) / len(values[max(0, n - 2):n + 3]) for n in range(count)]
+        top = [(n * length / (count - 1), thick - foot - v * (thick - 2 * foot)) for n, v in enumerate(smooth)]
+        draw.polygon([(0, thick)] + top + [(length, thick)], fill=255)
     elif style == 'filled':
         fine = max(2, length // 4)
         heights = [values[min(count - 1, int(n / fine * count))] for n in range(fine + 1)]
@@ -116,7 +125,7 @@ def paint(style, mode, colours, seconds, length, thick):
 
 def frame_of(values, seconds, length, thick, look):
     """One frame along the edge (edge at the bottom), RGBA: the shapes in their colours with a glow."""
-    mask = shapes(look['style'], values, length, thick)
+    mask = shapes(look['style'], values, length * SHARP, thick * SHARP).resize((length, thick), Image.LANCZOS)
     colours = [ImageColor.getrgb(c)[:3] for c in look['colours']] or list(PALETTE)
     rgb = paint(look['style'], look['mode'], colours, seconds, length, thick)
     alpha = mask
@@ -152,6 +161,9 @@ def sample(width, height, look=None, seconds=2.0, backdrop=(70, 70, 78)):
     values = [0.25 + 0.6 * abs(math.sin(n * 0.37 + 0.8)) * (1 - n / count * 0.6) for n in range(count)]
     if look['style'] == 'wave':
         values = [0.8 * math.sin(n * 0.9) * math.sin(n / count * math.pi) for n in range(count)]
+    if look['style'] == 'ribbon':
+        values = [min(1, max(0, 0.35 + 0.3 * math.sin(n * 0.21) + 0.25 * math.sin(n * 0.67 + 1) * math.sin(n * 0.05)))
+                  for n in range(count)]
     picture = Image.new('RGBA', (width, height), backdrop + (255,))
     picture.alpha_composite(placed(frame_of(values, seconds, length, thick, look), look['edge']), (x, y))
     return picture.convert('RGB')
@@ -162,18 +174,19 @@ def render_strip(source, target, width, height, fps, cancel=None, look=None):
     transparency (FFV1 in Matroska). Returns (file, x, y): where to lay it over the clip.
 
     FFmpeg measures the loudness of the frequency bands for every video frame (as a tiny bar picture read column
-    by column) or, for the wave line, passes the sound itself; frames are drawn at half size, where the glow is
-    cheap, and scaled up while encoding."""
+    by column) or, for the wave line and ribbon, passes the sound itself; frames are drawn at full size."""
     look = look_of(look)
     fps = Fraction(fps)
     rate = f'{fps.numerator}/{fps.denominator}'
     x, y, w, h = area(width, height, look)
     length, thick = (w, h) if look['edge'] in ('bottom', 'top') else (h, w)
-    small = (max(2, length // 4 * 2), max(2, thick // 4 * 2))
+    small = (length, thick)
     count = max(8, round(DENSITY[look['style']][0] * length / 1280))
+    if look['style'] == 'ribbon':
+        count = max(8, round(RIBBON_SECONDS * float(fps)))          # one point per frame of history
     target = Path(target).with_suffix('.mkv')
     flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) | getattr(subprocess, 'BELOW_NORMAL_PRIORITY_CLASS', 0)
-    wave = look['style'] == 'wave'
+    wave = look['style'] in ('wave', 'ribbon')
     hearing = 8000
     listen = subprocess.Popen(
         [tool('ffmpeg'), '-hide_banner', '-nostdin', '-v', 'error', '-i', str(source)] +
@@ -184,7 +197,7 @@ def render_strip(source, target, width, height, fps, cancel=None, look=None):
     draw = subprocess.Popen(
         [tool('ffmpeg'), '-hide_banner', '-nostdin', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgba',
          '-s', '{}x{}'.format(*(small if look['edge'] in ('bottom', 'top') else small[::-1])), '-r', rate, '-i', '-',
-         '-vf', f'scale={w}:{h}:flags=bicubic,format=bgra', '-c:v', 'ffv1', '-level', '3', str(target)],
+         '-vf', 'format=bgra', '-c:v', 'ffv1', '-level', '3', str(target)],
         stdin=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags)
     held, frame, heard = [0.0] * count, 0, array.array('h')
     per_frame = hearing / fps
@@ -198,9 +211,18 @@ def render_strip(source, target, width, height, fps, cancel=None, look=None):
                 if len(raw) < 2:
                     break
                 heard.frombytes(raw[:len(raw) // 2 * 2])
-                del heard[:max(0, len(heard) - int(per_frame * 3))]          # the last three frames of sound
-                step = max(1, len(heard) // count)
-                values = [max(-1.0, min(1.0, heard[min(len(heard) - 1, n * step)] / 32768 * 3)) for n in range(count)]
+                if look['style'] == 'ribbon':
+                    # this frame's loudness joins the history: about -50 dB (silence) to -5 dB (loud) as 0..1
+                    now = heard[-max(1, len(raw) // 2):]
+                    rms = math.sqrt(sum(v * v for v in now) / len(now)) / 32768
+                    level = max(0.0, min(1.0, (20 * math.log10(rms + 1e-6) + 50) / 45))
+                    held = [level] + held[:-1]
+                    values = held
+                    del heard[:]
+                else:
+                    del heard[:max(0, len(heard) - int(per_frame * 3))]          # the last three frames of sound
+                    step = max(1, len(heard) // count)
+                    values = [max(-1.0, min(1.0, heard[min(len(heard) - 1, n * step)] / 32768 * 3)) for n in range(count)]
             else:
                 raw = listen.stdout.read(count * ROWS)
                 if len(raw) < count * ROWS:

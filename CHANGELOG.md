@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.40
+
+- Ticking Add subtitles, or clicking Render with it ticked, now offers the subtitle engine download right there when it
+  is not installed yet, instead of an error pointing to Check for updates.
+- Visualizer: a new Waveform ribbon style (now the default): the loudness of the last few seconds as a smooth shape
+  growing from the edge, like the reference video. Every style is now drawn at full resolution with smooth edges.
+
 ## 1.39
 
 - With the audio visualizer on, the thumbnail's text is moved up so it stays above the visualizer strip instead of

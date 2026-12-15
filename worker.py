@@ -315,6 +315,20 @@ class Worker:
                 self.cancelled()          # lets the waiting Resolve script finish cleanly
             self.install_update(found)
 
+    def get_speech(self, ask=True):
+        """From the window: download the subtitle engine (asking first). True if a download is running."""
+        if getattr(self, 'speech_busy', False):
+            if self.editor:
+                self.editor.status.set('The subtitle engine is still downloading…')
+            return True
+        parent = self.editor.win if self.editor else self.window
+        if ask and not messagebox.askyesno('Subtitles', 'Subtitles need a one-time download: the speech program (44 MB), the '
+                                           'speech model (3.1 GB) and the sound tagger (80 MB). Anything already here is not '
+                                           'downloaded again.\n\nDownload it now? You can keep working meanwhile.', parent=parent):
+            return False
+        self.download_speech()
+        return True
+
     def download_speech(self):
         self.speech_busy = True
         log(self.home, 'downloading the speech program and model for subtitles')
@@ -462,7 +476,7 @@ class Worker:
             names['teaser_next'] = self.settings.get('teaser_counts', {}).get(timeline_key(request), 0) + 1
             self.editor = Editor(self.root, request, self.settings, self.render, self.cancelled, self.send,
                                  pieces=pieces, defaults=names, home=self.home,
-                                 check_updates=self.check_now, clear_queue=self.clear_queue)
+                                 check_updates=self.check_now, clear_queue=self.clear_queue, get_speech=self.get_speech)
         except Exception as error:
             write_state(self.home, request['id'], 'error', message=f'Could not read the timeline: {error}')
             self.done('Could not open', str(error))

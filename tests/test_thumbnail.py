@@ -85,7 +85,7 @@ class ThumbnailTest(unittest.TestCase):
         clip = self.folder / 'tone.mp4'       # one second of silence, then a loud tone
         subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=gray:s=320x180:r=24:d=3', '-f', 'lavfi', '-i',
                         "aevalsrc='if(gt(t,1),0.6*sin(2*PI*440*t),0)':d=3", '-c:v', 'libx264', '-c:a', 'aac', str(clip)], check=True)
-        strip = visualizer.render_strip(clip, self.folder / 'strip.mkv', 320, 180, Fraction(24), look=dict(size=16.7))
+        strip = visualizer.render_strip(clip, self.folder / 'strip.mkv', 320, 180, Fraction(24), look=dict(size=16.7, style='bars'))
         self.assertEqual(strip[1:], (0, 150))
         self.assertAlmostEqual(media.duration(strip[0]), 3.0, delta=0.3)
         out = self.folder / 'lined.mp4'

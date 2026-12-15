@@ -44,7 +44,7 @@ def clock(seconds):
 
 class Editor:
     def __init__(self, master, request, settings, on_render, on_cancel, send=None, pieces=None, defaults=None,
-                 home=None, check_updates=None, clear_queue=None):
+                 home=None, check_updates=None, clear_queue=None, get_speech=None):
         self.request, self.settings = request, settings
         self.on_render, self.on_cancel = on_render, on_cancel
         self.clear_queue, self.queue_only = clear_queue, False
@@ -70,7 +70,7 @@ class Editor:
         self.loaded = [dict(p) for p in pieces] if pieces else None
         self.cuts_name = request['timeline']['name'] if pieces else None
         self.target = None
-        self.check_updates = check_updates
+        self.check_updates, self.get_speech = check_updates, get_speech
         self.home = Path(home) if home else Path.home() / 'Documents/Audio Sections Plugin'
         self.view = [0.0, max(self.duration, 1.0)]
         self.drag = None
@@ -219,8 +219,8 @@ class Editor:
         self.visualizer_look = look_of(self.settings.get('visualizer_style'))
         ttk.Button(bars, text='Style…', command=lambda: style_window(self.win, self.visualizer_look)).pack(side='left', padx=(6, 0))
         self.subtitles = tk.BooleanVar(value=self.settings.get('subtitles', False))
-        ttk.Checkbutton(extras, text='Add subtitles (its engine comes with Check for updates)',
-                        variable=self.subtitles).pack(anchor='w')
+        ttk.Checkbutton(extras, text='Add subtitles (downloads its engine once, 3.2 GB)',
+                        variable=self.subtitles, command=self.offer_speech).pack(anchor='w')
         look = ttk.Frame(extras)
         look.pack(anchor='w', padx=(20, 0))
         ttk.Label(look, text='Look from a Text+ file').pack(side='left')
@@ -388,6 +388,19 @@ class Editor:
         notes = ([f'{backgrounds} backgrounds'] if backgrounds > 1 else []) + \
             ([f'{characters} character pictures' if characters > 1 else '1 character picture'] if characters else [])
         self.thumb_hint.configure(text=' and '.join(notes) + ', dealt at random to the thumbnails.' if notes else '')
+
+    def offer_speech(self, rendering=False):
+        """Subtitles need their engine (downloaded once): offer it right here rather than sending people elsewhere."""
+        import subtitles
+        if not self.subtitles.get() or (subtitles.ready(self.home) and subtitles.sounds_ready(self.home)):
+            return None
+        if getattr(self, 'speech_asked', False) and not rendering:
+            return None
+        self.speech_asked = True
+        if not self.get_speech:
+            return messagebox.showerror('Subtitles', 'The subtitle engine is not installed yet.', parent=self.win)
+        if self.get_speech(ask=True) and rendering:
+            self.status.set('Downloading the subtitle engine. Click Render again when it says it is installed.')
 
     def show_subtitle_colours(self):
         for widget in self.colour_row.winfo_children():
@@ -978,9 +991,8 @@ class Editor:
             return messagebox.showerror('Folder', 'Choose an output folder.', parent=self.win)
         if self.subtitles.get() and action != 'cuts':
             import subtitles
-            if not subtitles.ready(self.home):
-                return messagebox.showerror('Subtitles', 'The subtitle engine is not installed yet.\n\nClick Check for updates '
-                                            '(bottom left) to download it, or untick Add subtitles.', parent=self.win)
+            if not (subtitles.ready(self.home) and subtitles.sounds_ready(self.home)):
+                return self.offer_speech(rendering=True)
             if self.subtitle_style.get().strip():
                 import textplus
                 try:
