@@ -231,6 +231,7 @@ class Editor:
         # Subtitle colours, outermost in: shadow, outline, text; plus the word being spoken and the [LAUGHS] tags.
         import subtitles
         self.subtitle_colours = {**subtitles.COLOURS, **self.settings.get('subtitle_colours', {})}
+        self.subtitle_place = dict(self.settings.get('subtitle_place') or {})       # empty: bottom centre; set in the review
         self.colour_row = ttk.Frame(extras)
         self.colour_row.pack(anchor='w', padx=(20, 0), pady=(2, 0))
         self.show_subtitle_colours()
@@ -1115,8 +1116,10 @@ class Editor:
                 self.back_from_review(thumb)
 
             self.win.withdraw()
-            # the thumbnail editor shows (and keeps text out of) where the visualizer will be
-            thumb['visualizer'] = dict(mode=VISUALIZER[self.visualizer.current()][0], look=dict(self.visualizer_look))
+            # The thumbnail editor shows (and keeps text out of) where the visualizer will be, and where subtitles go;
+            # its red and yellow boxes change the visualizer's size and the subtitles' place right in these.
+            thumb['visualizer'] = dict(mode=VISUALIZER[self.visualizer.current()][0], look=self.visualizer_look)
+            thumb['subtitles'] = dict(on=bool(self.subtitles.get()), place=self.subtitle_place, colours=dict(self.subtitle_colours))
             screencaps = self.screencaps()
             if action == 'thumbnails':
                 return ThumbnailReview(self.win, jobs, thumb, keep_edits, keep_edits, finish_label='Done', screencaps=screencaps)
@@ -1154,13 +1157,14 @@ class Editor:
                              whole=self.whole.get(), whole_teaser=self.whole_teaser.get(), gpu=self.gpu.get(),
                              visualizer=visualizer, visualizer_style=dict(self.visualizer_look), subtitles=self.subtitles.get(),
                              subtitle_style=self.subtitle_style.get().strip(), subtitle_colours=dict(self.subtitle_colours),
-                             auto_still=self.auto_still.get())
+                             subtitle_place=dict(self.subtitle_place), auto_still=self.auto_still.get())
         self.cancel.set()
         self.win.destroy()
         self.on_render(dict(stem=stem, output=str(folder), fps=str(self.fps), teaser_frames=teaser_frames,
                             thumb=thumb, queue_only=self.queue_only,
                             fade=self.setting('fade'), clip_fade=self.setting('clip_fade'), jobs=jobs, gpu=bool(self.gpu.get()), subtitles=bool(self.subtitles.get()),
                             subtitle_style=self.subtitle_style.get().strip(), subtitle_colours=dict(self.subtitle_colours),
+                            subtitle_place=dict(self.subtitle_place),
                             visualizer=visualizer, visualizer_style=dict(self.visualizer_look),
                             timeline=self.target['name'] if self.target else None,
                             tracks={t['label']: dict(role=t['role'].get(), threshold=self.threshold(t))

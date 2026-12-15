@@ -341,7 +341,7 @@ def style_window(master, look, on_change=lambda look: None):
     choice(4, 'Colours', 'mode', MODES)
     ttk.Label(body, text='Size (% of the screen)').grid(row=5, column=0, sticky='w', pady=2)
     size = tk.IntVar(value=int(look['size']))
-    ttk.Spinbox(body, from_=4, to=40, increment=1, width=6, textvariable=size,
+    ttk.Spinbox(body, from_=4, to=60, increment=1, width=6, textvariable=size,
                 command=lambda: (look.update(size=size.get()), show())).grid(row=5, column=1, sticky='w', pady=2)
     ttk.Label(body, text='Colour list (click one to remove)').grid(row=6, column=0, sticky='w', pady=2)
     strip = ttk.Frame(body)

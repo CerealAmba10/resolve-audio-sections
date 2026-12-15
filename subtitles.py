@@ -11,7 +11,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PIL import ImageFont
+from PIL import Image, ImageDraw, ImageFont
 
 from media import Cancelled, run, tool
 from thumbnail import find_font
@@ -226,10 +226,42 @@ def bgr(colour):
     return f'&H{colour[5:7]}{colour[3:5]}{colour[1:3]}&'.upper()
 
 
-def write(words, target, width, height, lift=0, highlight='#fe4ec8', font_path=None, sounds=(), look=None, colours=None):
+def box(place, width, height, lift=0):
+    """Where the text may go on a `width` x `height` frame: how far its left, right and bottom edges are from the
+    frame's (pixels), and the text's height. `place` is where the client put it, in fractions of the frame (x: the
+    centre, y: the bottom of the text, width: the widest a line may get); without one it is bottom centre, `lift`
+    pixels up."""
+    size = round(height * 0.072)
+    if not place:
+        return round(width * 0.021), round(width * 0.021), lift + round(height * 0.035), size
+    wide = min(1.0, max(0.3, place['width'])) * width
+    centre = min(width - wide / 2, max(wide / 2, place['x'] * width))
+    bottom = min(1.0, max(size / height, place['y']))
+    return round(centre - wide / 2), round(width - centre - wide / 2), round(height * (1 - bottom)), size
+
+
+def sample(height, font_path=None, colours=None, words=('SUBTITLES', 'GO', 'HERE')):
+    """One subtitle line as it looks on a frame `height` pixels tall, the middle word lit: a see-through picture."""
+    tint = {**COLOURS, **{k: v for k, v in (colours or {}).items() if v}}
+    size = round(height * 0.072)
+    font_path = font_path or find_font('title')[0]
+    rise, sink = ImageFont.truetype(font_path, 100).getmetrics()
+    font = ImageFont.truetype(font_path, max(4, round(size * 100 / (rise + sink))))
+    text, wide, thin = ' '.join(words), max(1, round(size * 0.2)), max(1, round(size * 0.1))
+    picture = Image.new('RGBA', (round(font.getlength(text)) + 2 * wide + 2, size + 2 * wide), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(picture)
+    draw.text((wide, wide), text, font=font, fill=tint['outline'], stroke_width=wide, stroke_fill=tint['outline'])
+    draw.text((wide, wide), text, font=font, fill=tint['text'], stroke_width=thin, stroke_fill='#000000')
+    draw.text((wide + font.getlength(words[0] + ' '), wide), words[1], font=font, fill=tint['spoken'] or tint['text'])
+    return picture
+
+
+def write(words, target, width, height, lift=0, highlight='#fe4ec8', font_path=None, sounds=(), look=None, colours=None,
+          place=None):
     """Save the subtitle file and return the folder holding its font. Text sits bottom centre, `lift` pixels
-    up (above the visualizer strip), in the thumbnail's font: white with a black edge on a white outline,
-    the spoken word in `highlight`. `sounds` are shown as [LAUGHS] in light blue while they last.
+    up (above the visualizer strip), or where `place` puts it (see box), in the thumbnail's font: white with a
+    black edge on a white outline, the spoken word in `highlight`. `sounds` are shown as [LAUGHS] in light blue
+    while they last.
 
     `look` is a Text+ style (textplus.read): its font, fill colour, outline and shadow replace the thumbnail's
     look; a font that is not installed on this computer falls back to the thumbnail's font. `colours` (see
@@ -246,9 +278,9 @@ def write(words, target, width, height, lift=0, highlight='#fe4ec8', font_path=N
     fonts = target.parent / 'fonts'
     fonts.mkdir(parents=True, exist_ok=True)
     shutil.copy(font_path, fonts / Path(font_path).name)
-    size, margin = round(height * 0.072), lift + round(height * 0.035)
-    style = (f'{family},{size},&H00FFFFFF,&H00FFFFFF,{{edge}},&H96000000,0,0,0,0,100,100,0,0,1,{{outline}},{{shadow}},2,40,40,'
-             f'{margin},1')
+    left, right, margin, size = box(place, width, height, lift)
+    style = (f'{family},{size},&H00FFFFFF,&H00FFFFFF,{{edge}},&H96000000,0,0,0,0,100,100,0,0,1,{{outline}},{{shadow}},2,'
+             f'{left},{right},{margin},1')
     backed = style.replace('&H96000000', '&H50' + bgr(tint['shadow'])[2:-1])
     lines = ['[Script Info]', 'ScriptType: v4.00+', f'PlayResX: {width}', f'PlayResY: {height}', '', '[V4+ Styles]',
              'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, '

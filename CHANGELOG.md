@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.42
+
+- Review thumbnails: drag the inner edge of the red box to give the visualizer more or less room (4% to 60% of the
+  screen); the thumbnail's text moves out of its way.
+- Review thumbnails: with Add subtitles on, a yellow box shows where subtitles will go, with a sample line at its real
+  size. Drag it to place the subtitles anywhere, drag its sides to set how wide a line may get, double-click it to put
+  it back at the bottom.
+
 ## 1.41
 
 - Visualizer: a Slim waveform style (now the default) like the reference: a hairline along the edge and fine needles,

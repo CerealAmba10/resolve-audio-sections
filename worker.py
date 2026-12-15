@@ -171,7 +171,7 @@ def _finish_clip(batch, job, full, frames, fps, output, thumb, seconds, folder, 
                 subtitles.write(words, subs, width, height, lift=lift_for(strip, width, height, batch) if strip else 0, highlight=colour,
                                 font_path=(thumb or {}).get('title_font') or None, sounds=sounds,
                                 look=textplus.read(batch['subtitle_style']) if batch.get('subtitle_style') else None,
-                                colours=batch.get('subtitle_colours'))
+                                colours=batch.get('subtitle_colours'), place=batch.get('subtitle_place'))
         if not job.get('skip_teaser'):      # the whole-timeline clip only gets a teaser when asked
             make_teaser(full, teaser, job.get('teaser_frames', batch['teaser_frames']), fps, batch['fade'], teaser_thumb,
                         seconds, cancel=cancel, strip=strip, subs=subs)

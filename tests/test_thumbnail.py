@@ -123,6 +123,11 @@ class ThumbnailTest(unittest.TestCase):
         self.assertIn(',145,1', text)                                                 # lifted above the visualizer strip
         self.assertIn('0:00:12.00,0:00:14.00,Front,,0,0,0,,{\\c&HFFD87F&}[LAUGHS]', text)
         self.assertTrue(any(fonts.iterdir()))
+        # placed by the client: a line at most 40% of the frame wide, centred 30% across, its bottom halfway down
+        subtitles.write(words, self.folder / 'subs' / 'placed.ass', 1280, 720, lift=120, place=dict(x=0.3, y=0.5, width=0.4))
+        self.assertIn(',2,128,640,360,1', (self.folder / 'subs' / 'placed.ass').read_text(encoding='utf-8'))
+        self.assertEqual(subtitles.box(dict(x=0.0, y=2.0, width=0.1), 1280, 720)[:3], (0, 896, 0))      # kept on the frame
+        self.assertEqual(subtitles.sample(720).height, 52 + 2 * 10)
         subtitles.write(words, self.folder / 'subs' / 'tinted.ass', 1280, 720, sounds=[(12.0, 14.0, 'laughs')],
                         colours=dict(text='#ffff00', spoken='#00ff00', outline='#0000ff', shadow='#ff0000', sounds='#ff00ff'))
         tinted = (self.folder / 'subs' / 'tinted.ass').read_text(encoding='utf-8')

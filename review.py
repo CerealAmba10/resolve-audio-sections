@@ -35,6 +35,7 @@ class ThumbnailReview:
         self.tile_images, self.tiles, self.pending, self.filling = {}, [], [], False
         self.screencaps, self.picture_file, self.closed = screencaps or [], thumb['background'], False
         self.shot_images, self.shot_tiles, self.grabbed = {}, {}, queue.Queue()
+        self.grip, self.sample = None, None
 
         self.win = tk.Toplevel(master)
         self.win.title('Review thumbnails')
@@ -73,6 +74,15 @@ class ThumbnailReview:
         center.pack(side='left', padx=12, anchor='n')
         self.view = tk.Canvas(center, width=VIEW_W, height=VIEW_H, background='#111', highlightthickness=0, cursor='fleur')
         self.view.pack()
+        guides = []
+        looks = thumb.get('visualizer') or {}
+        if looks.get('mode') in ('all', 'still') and looks.get('look', {}).get('outline', True):
+            guides.append("Red box: the visualizer's space. Drag its inner edge to resize it.")
+        if (thumb.get('subtitles') or {}).get('on'):
+            guides.append('Yellow box: where subtitles go. Drag it to move it, its sides to set how wide a line may get; '
+                          'double-click it to put it back.')
+        if guides:
+            ttk.Label(center, text='\n'.join(guides), foreground='#7c808a').pack(anchor='w', pady=(4, 0))
         shelf = ttk.Frame(center)
         shelf.pack(fill='x', pady=(8, 0))
         head = ttk.Frame(shelf)
@@ -96,7 +106,8 @@ class ThumbnailReview:
         self.shots.bind('<Configure>', lambda e: self.shelf.configure(scrollregion=self.shelf.bbox('all')))
         self.view.bind('<ButtonPress-1>', self.press)
         self.view.bind('<B1-Motion>', self.move)
-        self.view.bind('<ButtonRelease-1>', lambda e: setattr(self, 'drag', None))
+        self.view.bind('<ButtonRelease-1>', self.release)
+        self.view.bind('<Motion>', self.hover)
         self.view.bind('<Double-Button-1>', self.edit_text)
 
         side = ttk.Frame(body, width=300)
@@ -199,6 +210,29 @@ class ThumbnailReview:
             from visualizer import area
             return area(width, height, wanted.get('look'))
 
+    def outlined(self):
+        """The red box on the shown thumbnail: where the visualizer will be (x, y, w, h, edge), when it is outlined."""
+        wanted = self.thumb.get('visualizer') or {}
+        covered = self.visualizer_area(self.current, VIEW_W, VIEW_H)
+        if covered and wanted.get('look', {}).get('outline', True):
+            from visualizer import look_of
+            return (*covered, look_of(wanted.get('look'))['edge'])
+
+    def subtitle_box(self):
+        """The yellow box on the shown thumbnail: the space subtitle text may fill (x0, y0, x1, y1), when they are on."""
+        wanted = self.thumb.get('subtitles') or {}
+        if not wanted.get('on'):
+            return None
+        import subtitles
+        from visualizer import look_of
+        covered = self.visualizer_area(self.current, VIEW_W, VIEW_H)
+        lift = covered[3] if covered and look_of(self.thumb['visualizer'].get('look'))['edge'] == 'bottom' else 0
+        left, right, bottom, size = subtitles.box(wanted['place'], VIEW_W, VIEW_H, lift)
+        # ponytail: lines guessed from the width (three words to a line); measure real words if this misleads
+        wide = (VIEW_W - left - right) / VIEW_W
+        lines = 1 if wide >= 0.6 else 2 if wide >= 0.4 else 3
+        return left, VIEW_H - bottom - lines * size, VIEW_W - right, VIEW_H - bottom
+
     def targets(self):
         """The thumbnails an action applies to: all of them, or the selected ones."""
         return list(range(len(self.jobs))) if self.scope.get() == 'all' else sorted(self.picked)
@@ -266,6 +300,10 @@ class ThumbnailReview:
         self.after_change()
 
     def edit_text(self, event):
+        if self.grip_at(event) in ('left', 'right', 'move'):
+            self.thumb['subtitles']['place'].clear()        # back to bottom centre, above the visualizer
+            self.grip = None
+            return self.draw_view()
         if self.hit(event) in ('title', 'label', 'text', 'text2'):
             self.words.focus_set()
             self.words.tag_add('sel', '1.0', 'end-1c')
@@ -488,10 +526,26 @@ class ThumbnailReview:
         box = self.boxes.get(self.kind.get())
         if box:
             self.view.create_rectangle(*box, outline='#4fb3ff', dash=(4, 3), width=2)
-        covered = self.visualizer_area(self.current, VIEW_W, VIEW_H)
-        if covered and (self.thumb.get('visualizer') or {}).get('look', {}).get('outline', True):
-            x, y, w, h = covered      # the most the visualizer can take up; text is kept out of it
+        covered = self.outlined()
+        if covered:
+            x, y, w, h, edge = covered      # the most the visualizer can take up; text is kept out of it
             self.view.create_rectangle(x + 1, y + 1, x + w - 2, y + h - 2, outline='#ff2b2b', dash=(6, 4), width=2)
+            # a solid bar on its inner edge: the handle that resizes it
+            along = edge in ('bottom', 'top')
+            cx, cy = (x + w / 2, y if edge == 'bottom' else y + h) if along else (x if edge == 'right' else x + w, y + h / 2)
+            self.view.create_line(cx - 26 * along, cy - 26 * (not along), cx + 26 * along, cy + 26 * (not along),
+                                  fill='#ff2b2b', width=6, capstyle='round')
+        spot = self.subtitle_box()
+        if spot:
+            import subtitles
+            x0, y0, x1, y1 = spot
+            if self.sample is None:
+                self.sample = ImageTk.PhotoImage(subtitles.sample(VIEW_H, self.thumb.get('title_font') or None,
+                                                                  self.thumb['subtitles'].get('colours')))
+            pad = (self.sample.height() - round(VIEW_H * 0.072)) // 2      # the text's outline reaches this far past it
+            self.view.create_image((x0 + x1) / 2, y1 + pad, image=self.sample, anchor='s')
+            self.view.create_rectangle(x0, y0 - pad, x1, y1 + pad, outline='#ffd84a', dash=(6, 4), width=2)
+            self.view.create_text(x0 + 4, y0 - pad - 2, text='Subtitles', anchor='sw', fill='#ffd84a', font=('Segoe UI', 8))
 
     def draw_tiles(self):
         """Draw one list tile per tick so a long batch fills in without freezing the window."""
@@ -518,7 +572,63 @@ class ThumbnailReview:
                      if kind in self.boxes and self.boxes[kind][0] <= event.x <= self.boxes[kind][2]
                      and self.boxes[kind][1] <= event.y <= self.boxes[kind][3]), None)
 
+    def grip_at(self, event):
+        """The part of a guide box under the pointer: 'size' (the visualizer's inner edge), or the subtitle box's
+        'left' or 'right' side or 'move'. Inside the subtitle box, a thumbnail element under the pointer comes first."""
+        covered = self.outlined()
+        if covered:
+            x, y, w, h, edge = covered
+            inner = dict(bottom=y, top=y + h, left=x + w, right=x)[edge]
+            if abs((event.y if edge in ('bottom', 'top') else event.x) - inner) <= 6:
+                return 'size'
+        spot = self.subtitle_box()
+        if spot and spot[1] - 8 <= event.y <= spot[3] + 8:
+            x0, y0, x1, y1 = spot
+            if abs(event.x - x0) <= 6:
+                return 'left'
+            if abs(event.x - x1) <= 6:
+                return 'right'
+            if x0 < event.x < x1 and (min(abs(event.y - y0), abs(event.y - y1)) <= 8 or not self.hit(event)):
+                return 'move'
+
+    def hover(self, event):
+        grip = self.grip_at(event)
+        upright = grip == 'size' and self.outlined()[4] in ('bottom', 'top')
+        self.view.configure(cursor='sb_v_double_arrow' if upright else 'sb_h_double_arrow' if grip in ('size', 'left', 'right')
+                            else 'fleur')
+
+    def pull(self, event):
+        """Drag a guide box: the visualizer's inner edge sets its size, the subtitle box moves or changes width."""
+        grip, x0, y0, spot = self.grip
+        if grip == 'size':
+            look, edge = self.thumb['visualizer']['look'], self.outlined()[4]
+            deep = dict(bottom=VIEW_H - event.y, top=event.y, left=event.x, right=VIEW_W - event.x)[edge]
+            look['size'] = min(60, max(4, round(deep / (VIEW_H if edge in ('bottom', 'top') else VIEW_W) * 100)))
+        else:
+            left, _, right, bottom = spot
+            dx = event.x - x0
+            if grip == 'move':
+                left, right, bottom = left + dx, right + dx, bottom + event.y - y0
+            elif grip == 'left':
+                left = min(left + dx, right - 0.3 * VIEW_W)
+            else:
+                right = max(right + dx, left + 0.3 * VIEW_W)
+            wide = min(VIEW_W, right - left)
+            centre = min(VIEW_W - wide / 2, max(wide / 2, (left + right) / 2))
+            self.thumb['subtitles']['place'].update(x=round(centre / VIEW_W, 4), y=round(min(1.0, max(0.08, bottom / VIEW_H)), 4),
+                                                    width=round(wide / VIEW_W, 4))
+        self.draw_view()
+
+    def release(self, event):
+        if self.grip and self.grip[0] == 'size':
+            self.redraw(range(len(self.jobs)))        # their text moves out of the visualizer's new space
+        self.drag = self.grip = None
+
     def press(self, event):
+        grip = self.grip_at(event)
+        if grip:
+            self.grip = grip, event.x, event.y, self.subtitle_box()
+            return
         hit = self.hit(event)
         if hit:
             self.kind.set(hit)
@@ -527,6 +637,8 @@ class ThumbnailReview:
             self.show_controls()
 
     def move(self, event):
+        if self.grip:
+            return self.pull(event)
         if not self.drag:
             return
         x0, y0, sx, sy = self.drag
