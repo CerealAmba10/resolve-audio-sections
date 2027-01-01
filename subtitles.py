@@ -8,7 +8,9 @@ import shutil
 import tarfile
 import tempfile
 import urllib.request
+from bisect import bisect
 from concurrent.futures import ThreadPoolExecutor
+from itertools import accumulate
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
@@ -41,6 +43,8 @@ SOUND_WORDS = (('laughs', ('Laughter', 'Giggle', 'Snicker', 'Belly laugh', 'Chuc
                ('crying', ('Crying, sobbing',), 0.4), ('screams', ('Screaming',), 0.4), ('coughs', ('Cough',), 0.4),
                ('humming', ('Humming',), 0.45), ('breathing', ('Breathing',), 0.5))
 SLICE = 1.0             # seconds of sound judged at a time
+REPEAT = 3.0            # the same sound heard again within this many seconds is not written again
+BRIEF = 0.3             # the shortest time anything is shown
 
 # Fillers and false starts are dropped unless the recogniser is shown that they belong in the text.
 VERBATIM = 'Verbatim transcript with every filler and false start: Um, uh, I- I mean, th- the, wai- wait, so- sorry, ret-, bi-, okay.'
@@ -136,10 +140,56 @@ def words_from(result):
         else:
             words[-1]['text'] += token['text']          # a later piece of the same word, or punctuation
     words = [w for w in words if w['text']]
-    starts = [max(0.0, w['at'] - MARK_LAG) for w in words]
+    starts = list(accumulate((max(0.0, w['at'] - MARK_LAG) for w in words), max))       # never back in time: lines must not overlap
     return [dict(start=round(start, 2), text=w['text'],
                  end=round(min(starts[n + 1] if n + 1 < len(words) else start + 0.5, start + HOLD), 2))
             for n, (w, start) in enumerate(zip(words, starts))]
+
+
+def sounds_in(words):
+    """Split off the sounds the engine wrote as text, '*moans moans*' or a bare 'moans moans':
+    (the spoken words, [(start, end, 'moans'), ...])."""
+    names = {name: re.sub('(s|ing)$', '', name) for name, *_ in SOUND_WORDS}
+    bare = lambda word: re.sub(r'[^\w\' ]', '', word['text']).lower()
+    spoken, sounds, n = [], [], 0
+    while n < len(words):
+        run_of, close = 0, {'*': '*', '[': ']', '(': ')'}.get(words[n]['text'][0])
+        if close:
+            for m in range(n, min(n + 6, len(words))):
+                text = words[m]['text'].rstrip('.,!?')
+                if text.endswith(close) and (m > n or len(text) > 1):
+                    run_of = m + 1 - n
+                    break
+        elif bare(words[n]) in names:
+            while n + run_of < len(words) and bare(words[n + run_of]) == bare(words[n]):
+                run_of += 1
+            run_of = run_of if run_of > 1 else 0
+        said = list(dict.fromkeys(' '.join(bare(w) for w in words[n:n + run_of]).split()))
+        if said:
+            known = next((name for name, stem in names.items() if any(s.startswith(stem) for s in said)), None)
+            sounds.append((words[n]['start'], words[n + run_of - 1]['end'], known or ' '.join(said)))
+            n += run_of
+        else:
+            spoken.append(words[n])
+            n += 1
+    return spoken, sounds
+
+
+def once(sounds, words):
+    """The sounds in order, one at a time, each written once: heard again within REPEAT seconds it carries on, or is
+    left out when something else came between."""
+    starts, kept, last = [w['start'] for w in words], [], {}
+    for start, end, word in sorted(sounds):
+        if word in last and start - last[word] <= REPEAT:
+            if kept[-1][2] == word and bisect(starts, kept[-1][0]) == bisect(starts, start):
+                last[word] = max(end, last[word])
+                kept[-1] = (kept[-1][0], last[word], word)
+            continue
+        start = max(start, kept[-1][1]) if kept else start
+        if end > start:
+            kept.append((start, end, word))
+            last[word] = end
+    return kept
 
 
 def sound_of(scores):
@@ -178,10 +228,7 @@ def hear_sounds(sound, home, words, cancel=None):
     found = []
     for n, word in judged:
         if word:
-            if found and found[-1][2] == word and abs(found[-1][1] - n * SLICE) < 0.01:
-                found[-1] = (found[-1][0], (n + 1) * SLICE, word)       # the same sound carries on
-            else:
-                found.append((n * SLICE, (n + 1) * SLICE, word))
+            found.append((n * SLICE, (n + 1) * SLICE, word))
     return found
 
 
@@ -200,17 +247,19 @@ def transcribe(clip, home, cancel=None, language='en'):
                      '-nfa', '-bs', '5', '-np'], timeout=24 * 3600, cancel=cancel)
         if heard.returncode or not (scratch / 'heard.json').is_file():
             raise ValueError(f'Speech recognition failed for {Path(clip).name}:\n{heard.stderr[-600:]}')
-        words = words_from(json.loads((scratch / 'heard.json').read_text(encoding='utf-8', errors='replace')))
-        return words, hear_sounds(sound, home, words, cancel) if sounds_ready(home) else []
+        words, written = sounds_in(words_from(json.loads((scratch / 'heard.json').read_text(encoding='utf-8', errors='replace'))))
+        return words, written + (hear_sounds(sound, home, words, cancel) if sounds_ready(home) else [])
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
 
-def groups_of(words):
-    """Words a few at a time: a new group after GROUP words, a pause, or the end of a sentence."""
+def groups_of(words, breaks=()):
+    """Words a few at a time: a new group after GROUP words, a pause, the end of a sentence, or one of the times in
+    `breaks` (sorted)."""
     groups, group = [], []
     for word in words:
-        if group and (len(group) >= GROUP or word['start'] - group[-1]['end'] > 0.6 or group[-1]['text'][-1:] in '.?!'):
+        if group and (len(group) >= GROUP or word['start'] - group[-1]['end'] > 0.6 or group[-1]['text'][-1:] in '.?!'
+                      or bisect(breaks, group[-1]['start']) != bisect(breaks, word['start'])):
             groups.append(group)
             group = []
         group.append(word)
@@ -261,7 +310,8 @@ def write(words, target, width, height, lift=0, highlight='#fe4ec8', font_path=N
     """Save the subtitle file and return the folder holding its font. Text sits bottom centre, `lift` pixels
     up (above the visualizer strip), or where `place` puts it (see box), in the thumbnail's font: white with a
     black edge on a white outline, the spoken word in `highlight`. `sounds` are shown as [LAUGHS] in light blue
-    while they last.
+    while they last, never at the same time as words: lines that share the screen push each other's outline and text
+    apart.
 
     `look` is a Text+ style (textplus.read): its font, fill colour, outline and shadow replace the thumbnail's
     look; a font that is not installed on this computer falls back to the thumbnail's font. `colours` (see
@@ -298,18 +348,28 @@ def write(words, target, width, height, lift=0, highlight='#fe4ec8', font_path=N
         lines[7:9] = ['Style: Front,' + styled.format(edge=edge, outline=wide, shadow=round(size * 0.07, 1) if look['shadow'] else 0)]
         plain, layers = '{\\c' + bgr(look['fill']) + '}', ('Front',)
     clean = lambda text: text.upper().replace('{', '').replace('}', '').replace('\\', '')
-    groups = groups_of(words)
+    sounds = once(sounds, words)
+    breaks, shown = [start for start, _, _ in sounds], []
+    groups = groups_of(words, breaks)
     for g, group in enumerate(groups):
         limit = groups[g + 1][0]['start'] if g + 1 < len(groups) else float('inf')
         for n, word in enumerate(group):
-            end = group[n + 1]['start'] if n + 1 < len(group) else min(limit, max(word['end'], word['start'] + 0.3))
+            end = group[n + 1]['start'] if n + 1 < len(group) else min(limit, max(word['end'], word['start'] + BRIEF))
+            tag = bisect(breaks, word['start'] + BRIEF)
+            end = min(end, breaks[tag]) if tag < len(breaks) else end
             if end <= word['start']:
                 continue
+            shown.append((word['start'], end))
             lit = ' '.join(('{\\c' + bgr(highlight) + '}' if m == n else plain) + clean(w['text']) for m, w in enumerate(group))
             if 'Back' in layers:
                 lines.append(f"Dialogue: 0,{stamp(word['start'])},{stamp(end)},Back,,0,0,0,,{' '.join(clean(w['text']) for w in group)}")
             lines.append(f"Dialogue: 1,{stamp(word['start'])},{stamp(end)},Front,,0,0,0,,{lit}")
     for start, end, word in sounds:
+        before = bisect(shown, (start, float('inf')))
+        start = max(start, shown[before - 1][1]) if before else start
+        end = min(end, shown[before][0]) if before < len(shown) else end
+        if end - start < BRIEF:
+            continue
         if 'Back' in layers:
             lines.append(f'Dialogue: 0,{stamp(start)},{stamp(end)},Back,,0,0,0,,[{clean(word)}]')
         lines.append(f'Dialogue: 1,{stamp(start)},{stamp(end)},Front,,0,0,0,,' + '{\\c' + bgr(tint['sounds']) + '}' + f'[{clean(word)}]')

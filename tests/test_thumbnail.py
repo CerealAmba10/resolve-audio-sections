@@ -123,6 +123,20 @@ class ThumbnailTest(unittest.TestCase):
         self.assertIn(',145,1', text)                                                 # lifted above the visualizer strip
         self.assertIn('0:00:12.00,0:00:14.00,Front,,0,0,0,,{\\c&HFFD87F&}[LAUGHS]', text)
         self.assertTrue(any(fonts.iterdir()))
+        # a sound is written once however often it is heard, and never shares the screen with words
+        said = lambda *items: [dict(text=t, start=s, end=e) for t, s, e in items]
+        spoken, sounds = subtitles.sounds_in(said(('Oh', 0, 1), ('*moans', 1, 2), ('moans*', 2, 3), ('no', 3, 4), ('no', 4, 5),
+                                                  ('Moans,', 5, 6), ('moans.', 6, 7), ('[Door', 7, 8), ('slams]', 8, 9), ('***', 9, 10), ('she', 10, 11), ('moans', 11, 12)))
+        self.assertEqual([w['text'] for w in spoken], ['Oh', 'no', 'no', '***', 'she', 'moans'])
+        self.assertEqual(sounds, [(1, 3, 'moans'), (5, 7, 'moans'), (7, 9, 'door slams')])
+        self.assertEqual(subtitles.once([(1, 2, 'moans'), (3, 4, 'moans'), (4, 5, 'sighs'), (5, 6, 'moans'), (12, 13, 'moans')], []),
+                         [(1, 4, 'moans'), (4, 5, 'sighs'), (12, 13, 'moans')])
+        subtitles.write(said(('oh', 0.2, 0.6), ('my', 0.6, 1.8), ('god', 3.5, 4.7)), self.folder / 'subs' / 'both.ass', 1280, 720,
+                        sounds=[(1.0, 2.0, 'gasps'), (2.0, 3.0, 'gasps'), (4.0, 5.0, 'laughs')])
+        rows = [line.split(',', 9) for line in (self.folder / 'subs' / 'both.ass').read_text(encoding='utf-8').splitlines() if line.startswith('Dialogue: 0')]
+        self.assertEqual([(r[1][-5:], r[2][-5:], r[9]) for r in rows if '[' in r[9]], [('01.00', '03.00', '[GASPS]'), ('04.00', '05.00', '[LAUGHS]')])
+        times = sorted((r[1], r[2]) for r in rows)
+        self.assertTrue(all(a[1] <= b[0] for a, b in zip(times, times[1:])), times)
         # placed by the client: a line at most 40% of the frame wide, centred 30% across, its bottom halfway down
         subtitles.write(words, self.folder / 'subs' / 'placed.ass', 1280, 720, lift=120, place=dict(x=0.3, y=0.5, width=0.4))
         self.assertIn(',2,128,640,360,1', (self.folder / 'subs' / 'placed.ass').read_text(encoding='utf-8'))

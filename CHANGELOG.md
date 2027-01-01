@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.46
+
+- Subtitles: the outline and the text always line up. Sounds like [GASPS] no longer share the screen with words, which
+  is what pushed them apart.
+- Subtitles: a sound is written once, not "moans moans", and not again within 3 seconds.
+
 ## 1.45
 
 - Loading bars wherever Audio Sections is working: scanning audio, looking for still clips before the thumbnail
