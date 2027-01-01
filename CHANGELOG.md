@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.43
+
+- Sound at the start of videos, teasers or both: tick which ones and choose a sound file. It plays over the opening
+  along with the clip's own sound, so nothing gets longer.
+- The window opens as tall as the screen allows, so the waveform is no longer squeezed out of view on larger screens.
+
 ## 1.42
 
 - Review thumbnails: drag the inner edge of the red box to give the visualizer more or less room (4% to 60% of the

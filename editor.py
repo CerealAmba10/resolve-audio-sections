@@ -85,6 +85,9 @@ class Editor:
         self.win.protocol('WM_DELETE_WINDOW', self.close)
         self.build(timeline)
         self.win.update_idletasks()
+        # tall enough for everything, or the waveform (the only part that gives way) shrinks to nothing
+        tall = min(self.win.winfo_reqheight(), self.win.winfo_screenheight() - 90)        # room for the title bar and taskbar
+        self.win.geometry(f'1280x{tall}+{max(0, (self.win.winfo_screenwidth() - 1280) // 2)}+5')
         self.win.deiconify()
         self.win.lift()
         self.win.focus_force()
@@ -199,16 +202,28 @@ class Editor:
         extras.grid(row=2, column=0, columnspan=3, sticky='w', pady=(6, 0))
         ttk.Checkbutton(extras, text='Also render the whole timeline as one clip', variable=self.whole,
                         command=self.refresh_table).pack(anchor='w')
-        self.whole_teaser_box = ttk.Checkbutton(extras, text='and make a teaser of it too', variable=self.whole_teaser,
+        whole = ttk.Frame(extras)
+        whole.pack(anchor='w', padx=(20, 0))
+        self.whole_teaser_box = ttk.Checkbutton(whole, text='and make a teaser of it too', variable=self.whole_teaser,
                                                 command=self.refresh_table)
-        self.whole_teaser_box.pack(anchor='w', padx=(20, 0))
+        self.whole_teaser_box.pack(side='left')
         self.whole_all = tk.BooleanVar(value=False)
-        self.whole_all_box = ttk.Checkbutton(extras, text='and show its thumbnail as its whole video',
+        self.whole_all_box = ttk.Checkbutton(whole, text='and show its thumbnail as its whole video',
                                              variable=self.whole_all, command=self.set_whole_all)
-        self.whole_all_box.pack(anchor='w', padx=(20, 0))
+        self.whole_all_box.pack(side='left', padx=(12, 0))
         self.gpu = tk.BooleanVar(value=self.settings.get('gpu', False))
         ttk.Checkbutton(extras, text='Use the graphics card for teasers and thumbnails (faster)',
                         variable=self.gpu).pack(anchor='w')
+        row = ttk.Frame(extras)
+        row.pack(anchor='w', pady=(2, 0))
+        ttk.Label(row, text='Sound at the start of').pack(side='left')
+        self.intro = tk.StringVar(value=self.settings.get('intro', ''))
+        self.intro_videos = tk.BooleanVar(value=self.settings.get('intro_videos', False))
+        self.intro_teasers = tk.BooleanVar(value=self.settings.get('intro_teasers', False))
+        for text, var in (('videos', self.intro_videos), ('teasers', self.intro_teasers)):
+            ttk.Checkbutton(row, text=text, variable=var, command=lambda v=var: self.want_intro(v)).pack(side='left', padx=(6, 0))
+        ttk.Entry(row, textvariable=self.intro, width=18).pack(side='left', padx=6)
+        ttk.Button(row, text='…', width=3, command=self.pick_intro).pack(side='left')
         bars = ttk.Frame(extras)
         bars.pack(anchor='w', pady=(2, 0))
         ttk.Label(bars, text='Audio visualizer').pack(side='left')
@@ -236,7 +251,7 @@ class Editor:
         self.colour_row.pack(anchor='w', padx=(20, 0), pady=(2, 0))
         self.show_subtitle_colours()
         self.summary = tk.StringVar(value='Scanning audio…')
-        ttk.Label(out, textvariable=self.summary, wraplength=300).grid(row=3, column=0, columnspan=3, sticky='w', pady=(8, 8))
+        ttk.Label(out, textvariable=self.summary, wraplength=500).grid(row=3, column=0, columnspan=3, sticky='w', pady=(8, 8))
         buttons = ttk.Frame(out)
         buttons.grid(row=4, column=0, columnspan=3, sticky='e')
         ttk.Button(buttons, text='Cancel', command=self.close).pack(side='left')
@@ -379,6 +394,15 @@ class Editor:
         chosen = filedialog.askopenfilenames(**options) if many else filedialog.askopenfilename(**options)
         if chosen:
             var.set('|'.join(chosen) if many else chosen)
+
+    def pick_intro(self):
+        self.pick_file(self.intro, [('Sound', '*.mp3 *.wav *.m4a *.aac *.flac *.ogg *.opus *.wma *.aif *.aiff')])
+
+    def want_intro(self, var):
+        """Ticked without a sound chosen yet: ask for one right away, and untick it if none is picked."""
+        if var.get() and not self.intro.get().strip():
+            self.pick_intro()
+            var.set(bool(self.intro.get().strip()))
 
     @staticmethod
     def files(var):
@@ -1001,6 +1025,16 @@ class Editor:
                 except (OSError, ValueError) as problem:
                     return messagebox.showerror('Subtitles', f'The Text+ file for the subtitle look could not be used:\n{problem}',
                                                 parent=self.win)
+        if (self.intro_videos.get() or self.intro_teasers.get()) and action in ('render', 'queue'):
+            from media import audio_channels
+            sound = self.intro.get().strip()
+            try:
+                usable = Path(sound).is_file() and audio_channels(sound)
+            except ValueError:
+                usable = False
+            if not usable:
+                return messagebox.showerror('Sound at the start', f'This is not a sound file that can be used:\n{sound or "(none chosen)"}',
+                                            parent=self.win)
         thumb = self.thumb_settings()
         if action == 'queue':            # the same as Render, but the batch waits in the helper's queue
             self.queue_only, action = True, 'render'
@@ -1157,10 +1191,13 @@ class Editor:
                              whole=self.whole.get(), whole_teaser=self.whole_teaser.get(), gpu=self.gpu.get(),
                              visualizer=visualizer, visualizer_style=dict(self.visualizer_look), subtitles=self.subtitles.get(),
                              subtitle_style=self.subtitle_style.get().strip(), subtitle_colours=dict(self.subtitle_colours),
+                             intro=self.intro.get().strip(), intro_videos=self.intro_videos.get(), intro_teasers=self.intro_teasers.get(),
                              subtitle_place=dict(self.subtitle_place), auto_still=self.auto_still.get())
+        intro = dict(intro=self.intro.get().strip(), intro_videos=bool(self.intro_videos.get()),
+                     intro_teasers=bool(self.intro_teasers.get()))
         self.cancel.set()
         self.win.destroy()
-        self.on_render(dict(stem=stem, output=str(folder), fps=str(self.fps), teaser_frames=teaser_frames,
+        self.on_render(dict(**intro, stem=stem, output=str(folder), fps=str(self.fps), teaser_frames=teaser_frames,
                             thumb=thumb, queue_only=self.queue_only,
                             fade=self.setting('fade'), clip_fade=self.setting('clip_fade'), jobs=jobs, gpu=bool(self.gpu.get()), subtitles=bool(self.subtitles.get()),
                             subtitle_style=self.subtitle_style.get().strip(), subtitle_colours=dict(self.subtitle_colours),

@@ -174,11 +174,12 @@ def _finish_clip(batch, job, full, frames, fps, output, thumb, seconds, folder, 
                                 colours=batch.get('subtitle_colours'), place=batch.get('subtitle_place'))
         if not job.get('skip_teaser'):      # the whole-timeline clip only gets a teaser when asked
             make_teaser(full, teaser, job.get('teaser_frames', batch['teaser_frames']), fps, batch['fade'], teaser_thumb,
-                        seconds, cancel=cancel, strip=strip, subs=subs)
+                        seconds, cancel=cancel, strip=strip, subs=subs,
+                        intro=batch.get('intro') if batch.get('intro_teasers') else None)
         # After the teaser, so the teaser is cut from the untouched clip.
         try:
             finish_full(full, frames or job['frames'], fps, batch.get('clip_fade', 0), full_thumb, seconds, cancel=cancel,
-                        strip=strip, subs=subs)
+                        strip=strip, subs=subs, intro=batch.get('intro') if batch.get('intro_videos') else None)
         except Cancelled:
             teaser.unlink(missing_ok=True)      # stopped halfway: without its teaser the clip is offered again, whole
             raise

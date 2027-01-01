@@ -297,5 +297,36 @@ class ThumbnailTest(unittest.TestCase):
         self.assertGreater(luma(3.0), 200)      # the clip itself, not faded
         self.assertLess(luma(5.95), 60)         # fading out at the very end
 
+    @unittest.skipUnless(shutil.which('ffmpeg'), 'needs ffmpeg on PATH')
+    def test_start_sound_plays_over_the_opening_without_changing_the_length(self):
+        make = lambda *args: subprocess.run(['ffmpeg', '-v', 'error', '-y', *map(str, args)], check=True)
+        intro, loud, silent = (self.folder / name for name in ('intro.wav', 'loud.mp4', 'silent.mp4'))
+        picture = ('-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=24:d=4')
+        make('-f', 'lavfi', '-i', 'sine=3000:d=1', intro)
+        make(*picture, '-f', 'lavfi', '-i', 'sine=300:d=4', '-c:v', 'libx264', '-c:a', 'aac', loud)
+        make(*picture, '-c:v', 'libx264', silent)
+        thumb = self.folder / 'thumb start.png'
+        Image.new('RGB', (320, 180)).save(thumb)
+
+        def level(path, pitch, at):
+            heard = subprocess.run(['ffmpeg', '-v', 'info', '-ss', str(at), '-t', '0.5', '-i', str(path), '-af',
+                                    f'bandpass=f={pitch}:w=100,bandpass=f={pitch}:w=100,volumedetect', '-vn', '-f', 'null', '-'],
+                                   capture_output=True, text=True).stderr
+            return float(heard.split('mean_volume:')[1].split()[0])
+        before = media.run([media.tool('ffmpeg'), '-v', 'error', '-i', str(loud), '-map', '0:v:0', '-f', 'md5', '-'], timeout=60).stdout
+        own = level(loud, 300, 0.2)
+        teaser = self.folder / 'start teaser.mp4'
+        media.make_teaser(loud, teaser, 48, Fraction(24), 0.5, thumb, 1.0, intro=intro)
+        media.finish_full(loud, 96, Fraction(24), intro=intro)
+        media.finish_full(silent, 96, Fraction(24), 0.5, thumb, 1.0, intro=intro)
+        for clip, frames in ((teaser, 48), (loud, 96), (silent, 96)):
+            self.assertEqual(media.frame_count(clip), frames)
+            self.assertLess(abs(media.duration(clip) - frames / 24), 0.1)
+            self.assertGreater(level(clip, 3000, 0.2), -35)                     # heard at the start
+        self.assertLess(level(loud, 3000, 2.0), level(loud, 3000, 0.2) - 20)    # and over once it has played
+        self.assertLess(abs(level(loud, 300, 0.2) - own), 1.5)                  # the clip's own sound is as loud as before
+        after = media.run([media.tool('ffmpeg'), '-v', 'error', '-i', str(loud), '-map', '0:v:0', '-f', 'md5', '-'], timeout=60).stdout
+        self.assertEqual(before, after)                                         # only the sound was encoded again
+
 if __name__ == '__main__':
     unittest.main()
