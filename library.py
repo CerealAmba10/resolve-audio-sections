@@ -221,9 +221,16 @@ def scan(db, folder):
     return len(seen)
 
 
-def rename_plan(folder, prefix, skip=()):
+def left_out(folder, names, skip=(), length=None):
+    """The files among `names` still in the folder, plus the teasers of any clip among them, so pairs stay matched."""
+    files, names = media_files(folder, skip), set(names)
+    teasers = pairs(files, length) if names else {}
+    return {rel(folder, p) for p in files if names & {rel(folder, p), rel(folder, teasers.get(p, p))}}
+
+
+def rename_plan(folder, prefix, skip=(), out=()):
     """[(old name, new name)] numbering files 'Prefix 1', 'Prefix 2'... oldest first. Files already
-    numbered with this prefix keep their number; new files continue after the highest one."""
+    numbered with this prefix keep their number; new files continue after the highest one. `out`: names left alone."""
     prefix = prefix.strip()
     if not prefix or re.search(r'[<>:"/\\|?*]', prefix):
         raise ValueError('Use a prefix without < > : " / \\ | ? *')
@@ -233,7 +240,7 @@ def rename_plan(folder, prefix, skip=()):
     number = max((int(pattern.match(p.stem).group(1)) for p in kept), default=0)
     plan = []
     for path in files:
-        if path in kept:
+        if path in kept or rel(folder, path) in out:
             continue
         number += 1
         plan.append((rel(folder, path), rel(folder, path.with_name(f'{prefix} {number}{path.suffix.lower()}'))))
@@ -268,26 +275,29 @@ def natural(path):
     return [int(part) if part.isdigit() else part for part in re.split(r'(\d+)', str(path).lower())]
 
 
-def template_plan(folder, template, skip=(), length=None):
+def template_plan(folder, template, skip=(), length=None, out=()):
     """Bulk rename from a pattern such as "SFW {N} {DATE}".
     {N}: 1, 2, 3... in alphabetical order of the current names (folder by folder); {N:3} pads to 3 digits.
     {DATE}: the date in the file's name as MM-DD-YY (the file's modified date if the name has none).
     {NAME}: the current name.
     {T}: "T" for a teaser (paired with its clip, or any video under 50 seconds), nothing for other clips; a teaser
     paired with clip 12 takes number 12. Without {T}, paired teasers get "12T" in place of {N}.
+    `out`: names left alone; numbers that would repeat one of them are passed over.
     Returns ([(old, new)], notes)."""
-    template = template.strip()
+    template = re.sub(r'(\{N(?::\d+)?\})\s+\{T\}', r'\1{T}', template.strip())  # "12T", not "12 T"
+    if '{T}' in template and not re.search(r'\{N(:\d+)?\}|\{NAME\}', template):  # "SFW {T}" numbers like "SFW {N}{T}"
+        template = template.replace('{T}', ' {N}{T}', 1)
     if re.search(r'[<>:"/\\|?*]', TOKEN.sub('', template)):
         raise ValueError('Use a name without < > : " / \\ | ? *')
     if not re.search(r'\{N(:\d+)?\}|\{NAME\}', template):
         raise ValueError('Add {N} or {NAME} so every file ends up with a different name.')
-    files = sorted(media_files(folder, skip), key=lambda p: natural(rel(folder, p.with_suffix(''))))
+    files = sorted((p for p in media_files(folder, skip) if rel(folder, p) not in out), key=lambda p: natural(rel(folder, p.with_suffix(''))))
     teasers = pairs(files, length)
-    assigned = {path: n for n, path in enumerate((p for p in files if p not in teasers), 1)}
     marked = '{T}' in template
     seconds = lambda p: (length(p) or 0) if length and p.suffix.lower() in VIDEO else 0
-    plan, finals, notes = [], {}, []
-    for path in files:
+
+
+    def named(path, number):
         source = teasers.get(path, path)  # a teaser takes its clip's date, so the pair keeps matching
         date = name_date(source.stem)[0] or datetime.fromtimestamp(source.stat().st_mtime)
 
@@ -300,9 +310,23 @@ def template_plan(folder, template, skip=(), length=None):
                 short = 0 < seconds(path) < TEASER_SECONDS and path not in teasers.values()  # a clip with a teaser isn't one
                 return 'T' if path in teasers or short else ''
             if path in teasers:  # the teaser of clip 12 is "12T"
-                return str(assigned[teasers[path]]).zfill(int(match.group(2) or 0)) + ('' if marked else 'T')
-            return str(assigned[path]).zfill(int(match.group(2) or 0))
-        new = rel(folder, path.with_name(re.sub(r'\s+', ' ', TOKEN.sub(fill, template)).strip() + path.suffix.lower()))
+                return str(number).zfill(int(match.group(2) or 0)) + ('' if marked else 'T')
+            return str(number).zfill(int(match.group(2) or 0))
+        return rel(folder, path.with_name(re.sub(r'\s+', ' ', TOKEN.sub(fill, template)).strip() + path.suffix.lower()))
+
+    numbered = re.search(r'\{N(:\d+)?\}', template)
+    taken = {name.lower() for name in out}
+    teaser_of = {clip: teaser for teaser, clip in teasers.items()}
+    assigned, number = {}, 0
+    for path in (p for p in files if p not in teasers):
+        number += 1
+        group = [p for p in (path, teaser_of.get(path)) if p]
+        while numbered and any(named(p, number).lower() in taken for p in group):
+            number += 1
+        assigned.update(dict.fromkeys(group, number))
+    plan, finals, notes = [], {name.lower(): [name] for name in out}, []
+    for path in files:
+        new = named(path, assigned[path])
         finals.setdefault(new.lower(), []).append(rel(folder, path))
         if new != rel(folder, path):
             plan.append((rel(folder, path), new))

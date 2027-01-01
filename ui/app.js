@@ -233,6 +233,8 @@ async function showDetail(fp) {
 
 /* Organize */
 let renameTimer;
+const leftOut = {}, renamePicked = new Set();
+const renameOut = () => leftOut[state.folder] ??= new Set();
 function loadOrganize() {
   const folder = state.folders.find(f => f.path === state.folder);
   if (!$('prefix').value && folder?.prefix) $('prefix').value = folder.prefix;
@@ -303,7 +305,7 @@ async function applySort() {
 
 async function previewRename() {
   const prefix = $('prefix').value.trim();
-  $('prefix-example').textContent = /\{(N|DATE|NAME|T\})/.test(prefix)
+  $('prefix-example').textContent = /\{(N|DATE|NAME|T)/.test(prefix)
     ? '{N} numbers the files 1, 2, 3… in alphabetical order of their current names; a teaser shares its clip’s number. ' +
       '{T} adds a T to teasers only (a teaser of a clip, or anything under 50 seconds): "SFW {N}{T}" gives SFW 12 and SFW 12T. ' +
       '{DATE} keeps the date in the name, or uses the date the file was saved.'
@@ -315,28 +317,67 @@ async function previewRename() {
     return;
   }
   try {
-    const {plan, notes} = await api('/api/rename', {folder: state.folder, prefix});
+    const {plan, notes, excluded} = await api('/api/rename', {folder: state.folder, prefix, exclude: [...renameOut()]});
     movesList(box, plan, 'Every file already follows this name.');
     box.prepend(...notes.map(n => el('p', {class: 'note'}, n)));
+    plan.forEach(([old], i) => box.querySelectorAll('div')[i].dataset.name = old);
+    box.append(...leftOutRows(excluded));
+    pickRename();
     $('apply-rename').disabled = !plan.length;
     $('apply-rename').textContent = plan.length ? `Rename ${plan.length} file${plan.length === 1 ? '' : 's'}` : 'Rename files';
   } catch (e) {
-    box.replaceChildren(el('p', {}, e.message));
+    box.replaceChildren(el('p', {}, e.message), ...leftOutRows([...renameOut()]));
+    pickRename();
     $('apply-rename').disabled = true;
   }
 }
+
+// A teaser left out because its clip is comes back with the clip, so it can't be picked on its own.
+const leftOutRows = names => names.map(name => el('div', {class: 'out', ...(renameOut().has(name) ? {'data-name': name} : {})},
+  el('span', {}, name), el('span', {}), el('span', {}, renameOut().has(name) ? 'left out' : 'left out with its clip')));
 
 async function applyRename() {
   const button = $('apply-rename');
   button.classList.add('busy');
   try {
-    const {plan} = await api('/api/rename', {folder: state.folder, prefix: $('prefix').value.trim(), apply: true});
+    const {plan} = await api('/api/rename', {folder: state.folder, prefix: $('prefix').value.trim(), exclude: [...renameOut()], apply: true});
     toast(`Renamed ${plan.length} files. Their posting history came with them.`);
     await refreshState();
     previewRename();
   } finally {
     button.classList.remove('busy');
   }
+}
+
+function pickRename(row, e = {}) {
+  const rows = [...$('rename-preview').querySelectorAll('[data-name]')];
+  if (row) {
+    const name = row.dataset.name;
+    if (e.shiftKey && pickRename.last && rows.some(r => r.dataset.name === pickRename.last)) {
+      const [a, b] = [rows.findIndex(r => r.dataset.name === pickRename.last), rows.indexOf(row)].sort((x, y) => x - y);
+      if (!e.ctrlKey) renamePicked.clear();
+      rows.slice(a, b + 1).forEach(r => renamePicked.add(r.dataset.name));
+    } else if (e.ctrlKey || e.metaKey) {
+      renamePicked.has(name) ? renamePicked.delete(name) : renamePicked.add(name);
+      pickRename.last = name;
+    } else {
+      const only = renamePicked.size === 1 && renamePicked.has(name);
+      renamePicked.clear();
+      if (!only) renamePicked.add(name);
+      pickRename.last = name;
+    }
+  }
+  const names = new Set(rows.map(r => r.dataset.name));
+  for (const name of [...renamePicked]) if (!names.has(name)) renamePicked.delete(name);
+  for (const r of rows) {
+    r.tabIndex = 0;
+    r.setAttribute('aria-selected', String(renamePicked.has(r.dataset.name)));
+  }
+  const putBack = renamePicked.size && [...renamePicked].every(n => renameOut().has(n));
+  const button = $('exclude-rename');
+  button.hidden = !renamePicked.size;
+  button.textContent = `${putBack ? 'Put back' : 'Leave out'} ${renamePicked.size} file${renamePicked.size === 1 ? '' : 's'}`;
+  button.dataset.putBack = putBack ? '1' : '';
 }
 
 /* Batch */
@@ -842,13 +883,23 @@ for (const b of document.querySelectorAll('.token')) b.onclick = () => {
   const input = $('prefix');
   const at = input.selectionStart ?? input.value.length;
   const before = input.value.slice(0, at), after = input.value.slice(input.selectionEnd ?? at);
-  const pad = before && !before.endsWith(' ') ? ' ' : '';
+  const pad = before && !before.endsWith(' ') && !(b.dataset.token === '{T}' && /\{N(:\d+)?\}$/.test(before)) ? ' ' : '';
   input.value = before + pad + b.dataset.token + after;
   input.focus();
   input.setSelectionRange(before.length + pad.length + b.dataset.token.length, before.length + pad.length + b.dataset.token.length);
   previewRename();
 };
 $('apply-rename').onclick = run(applyRename);
+$('rename-preview').onclick = e => { const row = e.target.closest('[data-name]'); if (row) { e.preventDefault(); pickRename(row, e); } };
+$('rename-preview').onkeydown = e => {
+  if ((e.key === ' ' || e.key === 'Enter') && e.target.dataset.name) { e.preventDefault(); pickRename(e.target, e); }
+};
+$('rename-preview').onmousedown = e => { if (e.shiftKey) e.preventDefault(); };
+$('exclude-rename').onclick = () => {
+  for (const name of renamePicked) $('exclude-rename').dataset.putBack ? renameOut().delete(name) : renameOut().add(name);
+  renamePicked.clear();
+  previewRename();
+};
 $('apply-sort').onclick = run(applySort);
 $('save-site').onclick = run(saveSite);
 $('site-form').onsubmit = e => { e.preventDefault(); run(saveSite)(); };

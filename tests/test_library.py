@@ -202,10 +202,31 @@ class FolderTests(unittest.TestCase):
                                       'Short.mp4': 'SFW 4T.mp4'})  # under 50 seconds, on its own
         library.apply_renames(self.db, self.folder, plan)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM clips WHERE parent IS NOT NULL").fetchone()[0], 2)  # 4T has no clip
-        plan, _ = library.template_plan(self.folder, 'SFW {N} {T}', length=lambda p: 30)  # short clips with teasers: no T
-        self.assertEqual(plan[0], ('SFW 1T.mp4', 'SFW 1 T.mp4'))
-        library.apply_renames(self.db, self.folder, plan)
-        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM clips WHERE parent IS NOT NULL").fetchone()[0], 2)  # "1 T" pairs
+        self.assertEqual(library.template_plan(self.folder, 'SFW {N} {T}', length=lambda p: 30),
+                         library.template_plan(self.folder, 'SFW {N}{T}', length=lambda p: 30))  # the T sticks to the number
+
+    def test_t_token_without_number_adds_one_and_left_out_files_keep_their_names(self):
+        self.fill(['Run.mp4', 'Run teaser.mp4', 'Walk.mp4'])
+        (self.folder / 'sub').mkdir()
+        (self.folder / 'sub' / 'Old.mp4').write_bytes(b'old')
+        os.utime(self.folder / 'sub' / 'Old.mp4', (2000, 2000))
+        plan, _ = library.template_plan(self.folder, 'VRVod10 {T}', [self.folder / 'sub'])
+        self.assertEqual(dict(plan), {'Run.mp4': 'VRVod10 1.mp4', 'Run teaser.mp4': 'VRVod10 1T.mp4', 'Walk.mp4': 'VRVod10 2.mp4'})
+        out = library.left_out(self.folder, ['Run.mp4', 'gone.mp4'])
+        self.assertEqual(out, {'Run.mp4', 'Run teaser.mp4'})  # its teaser stays with it
+        plan, _ = library.template_plan(self.folder, 'VRVod10 {T}', out=out)
+        self.assertEqual(dict(plan), {'sub/Old.mp4': 'sub/VRVod10 1.mp4', 'Walk.mp4': 'VRVod10 2.mp4'})
+        (self.folder / 'Run.mp4').rename(self.folder / 'Walk 1.mp4')
+        plan, _ = library.template_plan(self.folder, 'Walk {N}', [self.folder / 'sub'], out={'Walk 1.mp4', 'Run teaser.mp4'})
+        self.assertEqual(plan, [('Walk.mp4', 'Walk 2.mp4')])  # 1 belongs to a file left out
+        self.assertEqual(library.rename_plan(self.folder, 'Walk', [self.folder / 'sub'], {'Walk 1.mp4', 'Run teaser.mp4'}), plan)
+
+    def test_t_token_after_a_name_still_reads_as_a_teaser(self):
+        self.fill(['Gym.mp4', 'Gym teaser.mp4'])
+        plan, _ = library.template_plan(self.folder, 'SFW {DATE} {N} {T}')
+        self.assertTrue(dict(plan)['Gym teaser.mp4'].endswith(' 1T.mp4'))
+        plan, _ = library.template_plan(self.folder, '{NAME} {T}')
+        self.assertEqual(dict(plan), {'Gym teaser.mp4': 'Gym teaser T.mp4'})
 
     def test_move_into_named_folder_takes_teasers(self):
         self.fill(['a.mp4', 'a teaser.mp4', 'b.mp4', 'c.mp4'])

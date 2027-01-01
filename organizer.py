@@ -21,7 +21,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 import backgrounds
 import library
 
-VERSION = '1.5.3'
+VERSION = '1.5.4'
 PORT = 47833
 REPO = 'CerealAmba10/resolve-audio-sections'
 ASSET = 'DuckysClipOrganizer.exe'
@@ -282,13 +282,14 @@ class App:
             pattern = body['prefix']
             # "SFW" numbers files oldest first; a pattern with {N} numbers them 1, 2, 3... alphabetically.
             skip = library.batch_dirs(self.db, folder)
-            plan, notes = library.template_plan(folder, pattern, skip, self.length) if library.TOKEN.search(pattern) \
-                else (library.rename_plan(folder, pattern, skip), [])
+            out = library.left_out(folder, body.get('exclude', []), skip, self.length)
+            plan, notes = library.template_plan(folder, pattern, skip, self.length, out) if library.TOKEN.search(pattern) \
+                else (library.rename_plan(folder, pattern, skip, out), [])
             if body.get('apply'):
                 library.apply_renames(self.db, folder, plan)
                 self.db.execute('UPDATE folders SET prefix=? WHERE path=?', (pattern.strip(), folder))
                 self.db.commit()
-            return dict(plan=plan, notes=notes, applied=bool(body.get('apply')))
+            return dict(plan=plan, notes=notes, excluded=sorted(out, key=library.natural), applied=bool(body.get('apply')))
         if path == '/api/cleanup':
             folder = self.known(body['folder'])
             plan = library.cleanup_plan(folder, library.batch_dirs(self.db, folder), self.length)
