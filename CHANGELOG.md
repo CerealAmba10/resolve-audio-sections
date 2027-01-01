@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.44
+
+- The waveform now sits under the audio tracks list, so it stays in view on 1080p screens too.
+
 ## 1.43
 
 - Sound at the start of videos, teasers or both: tick which ones and choose a sound file. It plays over the opening

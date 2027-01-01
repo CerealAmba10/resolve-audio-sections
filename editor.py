@@ -16,7 +16,7 @@ from review import ThumbnailReview
 from thumbnail import changed_at, layout_with
 
 ROLES = ('Primary', 'Background')
-RULER, CLIP_LANE, LANE = 22, 30, 58
+RULER, CLIP_LANE, LANE, SLIM_LANE = 22, 30, 58, 22       # a track is LANE high, down to SLIM_LANE when there are many
 DB_MIN = -80.0
 VISUALIZER = (('off', 'Off'), ('still', 'On clips shown as their thumbnail'), ('all', 'On every clip'))
 STILL_DIFFERENCE = 6.0      # mean grey-level difference (0-255) between miniatures below which a clip's video is "still"
@@ -85,7 +85,7 @@ class Editor:
         self.win.protocol('WM_DELETE_WINDOW', self.close)
         self.build(timeline)
         self.win.update_idletasks()
-        # tall enough for everything, or the waveform (the only part that gives way) shrinks to nothing
+        # tall enough for everything, where the screen allows
         tall = min(self.win.winfo_reqheight(), self.win.winfo_screenheight() - 90)        # room for the title bar and taskbar
         self.win.geometry(f'1280x{tall}+{max(0, (self.win.winfo_screenwidth() - 1280) // 2)}+5')
         self.win.deiconify()
@@ -100,7 +100,7 @@ class Editor:
         outer = ttk.Frame(self.win, padding=14)
         outer.pack(fill='both', expand=True)
         outer.columnconfigure(0, weight=1)
-        outer.rowconfigure(2, weight=1)
+        outer.rowconfigure(1, weight=1)
         head = ttk.Frame(outer)
         head.grid(row=0, column=0, sticky='ew')
         ttk.Label(head, text=timeline['name'], font=('Segoe UI', 16, 'bold')).pack(side='left')
@@ -109,9 +109,15 @@ class Editor:
                   f"{len(self.tracks)} audio / {videos} video tracks · all tracks render as mixed in Resolve").pack(side='left')
 
         top = ttk.Frame(outer)
-        top.grid(row=1, column=0, sticky='ew', pady=(10, 8))
+        top.grid(row=1, column=0, sticky='nsew', pady=(10, 8))
         top.columnconfigure(0, weight=1)
-        tracks = ttk.LabelFrame(top, text='Audio tracks: cut around Primary, ignore Background', padding=8)
+        top.rowconfigure(0, weight=1)
+        # The waveform sits under the track list, in the height the thumbnail panel beside it needs anyway.
+        left = ttk.Frame(top)
+        left.grid(row=0, column=0, sticky='nsew')
+        left.columnconfigure(0, weight=1)
+        left.rowconfigure(1, weight=1)
+        tracks = ttk.LabelFrame(left, text='Audio tracks: cut around Primary, ignore Background', padding=8)
         tracks.grid(row=0, column=0, sticky='nsew')
         for row, track in enumerate(self.tracks):
             ttk.Label(tracks, text=track['label'] + ('' if track['enabled'] else '  (off in Resolve)'),
@@ -149,18 +155,18 @@ class Editor:
         self.pauses.trace_add('write', lambda *args: self.show_mode())
         self.show_mode()
 
-        self.canvas = tk.Canvas(outer, background=COLORS['bg'], highlightthickness=0, height=
-                                RULER + CLIP_LANE + LANE * max(1, len(self.tracks)) + 8)
-        self.canvas.grid(row=2, column=0, sticky='nsew')
+        self.canvas = tk.Canvas(left, width=400, background=COLORS['bg'], highlightthickness=0, height=
+                                RULER + CLIP_LANE + max(LANE, SLIM_LANE * len(self.tracks)) + 8)
+        self.canvas.grid(row=1, column=0, sticky='nsew', pady=(8, 0))
         self.canvas.bind('<Configure>', lambda e: self.draw())
         self.canvas.bind('<MouseWheel>', self.wheel)
         self.canvas.bind('<ButtonPress-1>', self.press)
         self.canvas.bind('<B1-Motion>', self.motion)
         self.canvas.bind('<ButtonRelease-1>', self.release)
         self.canvas.bind('<Motion>', self.hover)
-        hint = ttk.Frame(outer)
-        hint.grid(row=3, column=0, sticky='ew', pady=(4, 8))
-        ttk.Label(hint, foreground=COLORS['dim'], text='Wheel: zoom · drag: scroll · drag clip edges to trim · '
+        hint = ttk.Frame(left)
+        hint.grid(row=2, column=0, sticky='ew', pady=(4, 0))
+        ttk.Label(hint, foreground=COLORS['dim'], wraplength=520, text='Wheel: zoom · drag: scroll · drag clip edges to trim · '
                   'drag the orange line to set a track\'s silence level · click a clip to select').pack(side='left')
         ttk.Button(hint, text='Show all', command=self.fit).pack(side='right')
 
@@ -865,7 +871,7 @@ class Editor:
 
     def lane(self):
         free = self.canvas.winfo_height() - RULER - CLIP_LANE - 4
-        return max(LANE, min(160, free // max(1, len(self.tracks))))
+        return max(SLIM_LANE, min(160, free // max(1, len(self.tracks))))
 
     def lane_top(self, n):
         return RULER + CLIP_LANE + n * self.lane()
