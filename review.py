@@ -6,7 +6,7 @@ import random
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import colorchooser, filedialog, ttk
+from tkinter import colorchooser, filedialog, messagebox, ttk
 
 from PIL import Image, ImageTk
 
@@ -36,6 +36,8 @@ class ThumbnailReview:
         self.screencaps, self.picture_file, self.closed = screencaps or [], thumb['background'], False
         self.shot_images, self.shot_tiles, self.grabbed = {}, {}, queue.Queue()
         self.grip, self.sample = None, None
+        self.caps_counted = len(self.screencaps)
+        self.to_draw = self.looked_at = 0          # for the loading bar: thumbnails in this round, screencap spots done
 
         self.win = tk.Toplevel(master)
         self.win.title('Review thumbnails')
@@ -58,10 +60,12 @@ class ThumbnailReview:
         self.list.create_window((0, 0), window=cells, anchor='nw')
         cells.bind('<Configure>', lambda e: self.list.configure(scrollregion=self.list.bbox('all')))
         self.list.bind('<MouseWheel>', lambda e: self.list.yview_scroll(-1 if e.delta > 0 else 1, 'units'))
+        # Without a picture a label's size counts characters, which makes it huge and pushes drawn tiles out of view.
+        self.blank = ImageTk.PhotoImage(Image.new('RGB', (TILE_W, TILE_H), '#222'))
         for n, job in enumerate(jobs):
             cell = ttk.Frame(cells, padding=3)
             cell.pack()
-            picture = tk.Label(cell, width=TILE_W, height=TILE_H, background='#222', cursor='hand2', bd=2, relief='flat')
+            picture = tk.Label(cell, image=self.blank, width=TILE_W, height=TILE_H, background='#222', cursor='hand2', bd=2, relief='flat')
             picture.pack()
             caption = ttk.Label(cell)
             caption.pack(anchor='w')
@@ -163,10 +167,13 @@ class ThumbnailReview:
                   command=lambda v: self.change(kind='filter', strength=round(float(v), 2))).pack(fill='x')
         actions = ttk.Frame(side)
         actions.pack(fill='x', pady=(10, 0))
+        dice = ttk.Frame(actions)
+        dice.pack(fill='x')
         if thumb.get('titles'):
-            ttk.Button(actions, text='New random title', command=self.random_title).pack(fill='x', pady=(0, 4))
+            ttk.Button(dice, text='Random title', command=self.random_title).pack(side='left', fill='x', expand=True, pady=(0, 4))
         if len(thumb.get('characters') or []) > 1:
-            ttk.Button(actions, text='Random character', command=self.random_character).pack(fill='x', pady=(0, 4))
+            ttk.Button(dice, text='Random character', command=self.random_character).pack(side='left', fill='x', expand=True, pady=(0, 4))
+        ttk.Button(actions, text='Random background for selected', command=self.random_background).pack(fill='x', pady=(0, 4))
         ttk.Button(actions, text='Mirror selected', command=self.mirror).pack(fill='x')
         self.reset_button = ttk.Button(actions, text='Reset selected to the batch layout', command=self.reset)
         self.reset_button.pack(fill='x', pady=(4, 0))
@@ -175,6 +182,8 @@ class ThumbnailReview:
         bottom.pack(fill='x', side='bottom', before=body)    # always visible, even on a short screen
         ttk.Button(bottom, text='Back', command=self.back).pack(side='left')
         ttk.Button(bottom, text=finish_label or f'Render {len(jobs)} clips', command=self.render).pack(side='right')
+        self.loading, self.loading_text = ttk.Progressbar(bottom, maximum=100, length=240), tk.StringVar()
+        self.loading_label = ttk.Label(bottom, textvariable=self.loading_text, foreground='#7c808a')
         for path in dict.fromkeys((thumb.get('backgrounds') or [self.picture_file])
                                   + [job['background'] for job in jobs if job.get('background')]):
             self.add_shot(path, Path(path).stem[:16])
@@ -189,6 +198,30 @@ class ThumbnailReview:
         self.select(0)
         self.filling = True
         self.win.after(10, self.draw_tiles)
+        self.show_loading()
+
+    def show_loading(self):
+        """A bar at the bottom while thumbnails are being drawn or screencaps grabbed."""
+        if self.closed or not self.win.winfo_exists():
+            return
+        self.to_draw = max(self.to_draw, len(self.pending))
+        drawn, looked, caps = self.to_draw - len(self.pending), self.looked_at, len(self.screencaps)
+        parts = ([f'Drawing thumbnails: {drawn} of {self.to_draw}'] if self.pending else []) + \
+            ([f'Getting screencaps: {looked} of {caps}'] if looked < caps else [])
+        if parts:
+            if not self.loading.winfo_ismapped() and looked == caps:
+                self.caps_counted = 0          # a later round only draws thumbnails
+            counted = self.caps_counted
+            self.loading_text.set('  ·  '.join(parts))
+            theme.show_share(self.loading, (drawn + min(looked, counted)) / (self.to_draw + counted))
+            if not self.loading.winfo_ismapped():
+                self.loading.pack(side='left', padx=(16, 8))
+                self.loading_label.pack(side='left')
+        else:
+            self.to_draw = 0
+            self.loading.pack_forget()
+            self.loading_label.pack_forget()
+        self.win.after(100, self.show_loading)
 
     # ---------- layouts ----------
     def layout_of(self, n):
@@ -354,7 +387,7 @@ class ThumbnailReview:
     # ---------- pictures ----------
     def grab_screencaps(self):
         from media import screencap
-        for _, source, seconds, target in self.screencaps:
+        for self.looked_at, (_, source, seconds, target) in enumerate(self.screencaps):
             if self.closed:
                 return
             try:
@@ -364,6 +397,7 @@ class ThumbnailReview:
                 self.grabbed.put(target)
             except Exception:
                 continue          # an unreadable spot is just left out
+        self.looked_at = len(self.screencaps)
         self.grabbed.put(None)
 
     def collect_shots(self):
@@ -424,6 +458,27 @@ class ThumbnailReview:
         else:
             self.thumb['background'] = path
             self.redraw([n for n, job in enumerate(self.jobs) if not job.get('background')])
+        self.draw_view()
+        self.mark_background()
+
+    def random_background(self):
+        """Another picture at random for each selected thumbnail, never the one it shows: from your own pictures, or
+        from the screencaps too when there is only one of those. Each is used once before any repeats."""
+        caps = {target for _, _, _, target in self.screencaps}
+        own = [path for path in self.shot_tiles if path not in caps]
+        pool = own if len(own) > 1 else list(self.shot_tiles)
+        if len(pool) < 2:
+            return messagebox.showinfo('Random background', 'There is only one picture to choose from. Click Add picture… '
+                                       'to add more.', parent=self.win)
+        left = []
+        for n in sorted(self.picked):
+            shown = self.background_of(n)
+            if not set(left) - {shown}:
+                left = random.sample(pool, len(pool))
+            choice = next(path for path in left if path != shown)
+            left.remove(choice)
+            self.jobs[n]['background'] = choice
+        self.redraw(sorted(self.picked))
         self.draw_view()
         self.mark_background()
 

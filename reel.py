@@ -102,6 +102,8 @@ class ReelWindow:
         bottom.grid(row=5, column=0, columnspan=3, sticky='ew', pady=(12, 0))
         self.status = tk.StringVar(value='Double-click a teaser to add it; double-click one in the reel to play it.')
         ttk.Label(bottom, textvariable=self.status, wraplength=420).pack(side='left')
+        self.loading = ttk.Progressbar(body, maximum=100)
+        self.share = None           # of the parts made for a Resolve timeline; a reel is one long job
         self.make_button = ttk.Button(bottom, text='Make reel', command=self.make)
         self.make_button.pack(side='right')
         self.timeline_button = ttk.Button(bottom, text='Open as timeline in Resolve', command=lambda: self.make(timeline=True))
@@ -203,6 +205,9 @@ class ReelWindow:
             fade = 0.5
         self.make_button.state(['disabled'])
         self.timeline_button.state(['disabled'])
+        self.share = 0.0 if timeline else None
+        theme.show_share(self.loading, self.share)
+        self.loading.grid(row=6, column=0, columnspan=3, sticky='ew', pady=(8, 0))
         self.status.set(f'Preparing {len(self.order)} teasers for the Resolve timeline…' if timeline else
                         f'Making {target.name} from {len(self.order)} teasers…')
         clips = list(self.order)
@@ -215,6 +220,7 @@ class ReelWindow:
                     files = [parts / f'{n:02d} {clip.stem}.mp4' for n, clip in enumerate(clips, 1)]
                     for n, (clip, part) in enumerate(zip(clips, files)):
                         media.make_reel([clip], part, fade, cancel=self.cancel, gpu=self.gpu, lead_in=n > 0)
+                        self.share = (n + 1) / len(clips)
                     self.result = ('timeline', (files, name))
                     return
                 media.make_reel(clips, target, fade, cancel=self.cancel, gpu=self.gpu)
@@ -228,7 +234,10 @@ class ReelWindow:
     def poll(self):
         if not self.win.winfo_exists():
             return
+        if self.loading.winfo_ismapped():
+            theme.show_share(self.loading, self.share)
         if self.result:
+            self.loading.grid_remove()
             kind, value = self.result
             self.result = None
             self.make_button.state(['!disabled'])

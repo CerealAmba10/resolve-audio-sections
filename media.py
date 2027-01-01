@@ -96,7 +96,7 @@ def item_filter(streams, channels):
                     'ametadata=mode=print:key=lavfi.astats.Overall.RMS_level:file=-')
 
 
-def item_envelope(path, source_start, duration, mapping, cancel=None):
+def item_envelope(path, source_start, duration, mapping, cancel=None, progress=lambda fraction: None):
     """RMS dBFS every HOP seconds for [source_start, source_start + duration) of one file."""
     streams = audio_channels(path)
     count = round(duration / HOP)
@@ -123,6 +123,8 @@ def item_envelope(path, source_start, duration, mapping, cancel=None):
                 text = line.split('=', 1)[1].strip()
                 value = float(text) if text not in ('-inf', 'inf', 'nan') else FLOOR_DB
                 values.append(max(FLOOR_DB, value))
+                if len(values) % 2000 == 0:
+                    progress(min(1.0, len(values) / max(1, count)))
         proc.wait()
     finally:
         if proc.poll() is None:
@@ -146,7 +148,8 @@ def track_envelope(track, timeline, cancel=None, progress=lambda fraction: None)
     for n, item in enumerate(items):
         offset = round(float((item['start'] - start) / fps) / HOP)
         duration = float((item['end'] - item['start']) / fps)
-        values = item_envelope(item['path'], item['source_seconds'], duration, item.get('mapping'), cancel)
+        values = item_envelope(item['path'], item['source_seconds'], duration, item.get('mapping'), cancel,
+                               lambda share, n=n: progress((n + share) / len(items)))
         for i, value in enumerate(values, offset):
             if 0 <= i < total and value > envelope[i]:
                 envelope[i] = value

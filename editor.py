@@ -287,9 +287,13 @@ class Editor:
         ttk.Label(footer, foreground=COLORS['dim'], text=f'Audio Sections {VERSION}').pack(side='left')
         if self.check_updates:
             ttk.Button(footer, text='Check for updates', command=self.check_updates).pack(side='left', padx=(8, 16))
-        ttk.Label(footer, textvariable=self.status, foreground=COLORS['dim']).pack(side='left')
+        self.status_label = ttk.Label(footer, textvariable=self.status, foreground=COLORS['dim'])
+        self.status_label.pack(side='left')
         self.dark = tk.BooleanVar(value=theme.dark)
         ttk.Checkbutton(footer, text='Dark mode', variable=self.dark, command=self.set_dark).pack(side='right')
+        self.loading = ttk.Progressbar(footer, maximum=100, length=240)       # shown while something is being worked on
+        self.outside = False        # the helper's own work (update check, download): its share done, None if unknown
+        self.looked = 0.0
         theme.window(self.win)
         if self.loaded is not None:
             self.status.set(f'Showing the {len(self.loaded)} pieces of this cuts timeline as they are in Resolve. '
@@ -503,6 +507,24 @@ class Editor:
             section.pop('thumb_auto', None)
             self.refresh_table()
 
+    def working(self):
+        """What the window is busy with, as the share done (0..1), None when that is not known, or False when idle."""
+        unheard = [t for t in self.tracks if t['envelope'] is None and not t.get('failed')]
+        if unheard:
+            return sum(1.0 if t not in unheard else t.get('heard', 0.0) for t in self.tracks) / len(self.tracks) or None
+        if 'disabled' in self.still_button.state():
+            return self.looked or None
+        return None if self.busy else self.outside
+
+    def show_working(self):
+        share = self.working()
+        if share is False:
+            self.loading.pack_forget()
+            return
+        theme.show_share(self.loading, share)
+        if not self.loading.winfo_ismapped():
+            self.loading.pack(side='right', padx=(8, 16), before=self.status_label)     # a long status never pushes it out
+
     def source_at(self, seconds):
         """The top enabled video item at a timeline time: (file, seconds into that file), or None."""
         fps, frame = float(self.fps), self.timeline['start'] + seconds * float(self.fps)
@@ -521,6 +543,7 @@ class Editor:
             return messagebox.showerror('Thumbnail', 'Choose a background picture first.', parent=self.win)
         clips = [(i, s['start'], s['end']) for i, s in enumerate(self.sections) if s['use'] and s['keep']]
         self.still_button.state(['disabled'])
+        self.looked = 0.0
         self.status.set(f'Looking at the video of {len(clips)} clips…')
 
         def still(start, end, shares=(0.1, 0.3, 0.5, 0.7, 0.9)):
@@ -531,6 +554,7 @@ class Editor:
                     frames.append(place and tiny_frame(*place))
                 except Exception:
                     frames.append(None)
+                self.looked += 1 / (5 * len(clips) + 19)       # every frame looked at, the whole timeline's 19 included
             return all(frames) and max(sum(abs(a - b) for a, b in zip(frames[0], other)) / 576
                                        for other in frames[1:]) < STILL_DIFFERENCE
 
@@ -679,6 +703,7 @@ class Editor:
             kind, n, value = self.events.get_nowait()
             track = self.tracks[n]
             if kind == 'progress':
+                track['heard'] = value
                 track['status'].configure(text=f'scanning {value:.0%}')
             elif kind == 'track':
                 track['envelope'], track['auto'] = value, d.auto_threshold(value)
@@ -690,11 +715,13 @@ class Editor:
                                           foreground=COLORS['off'] if silent else COLORS['dim'])
                 self.recompute()
             else:
+                track['failed'] = True
                 track['status'].configure(text='scan failed', foreground=COLORS['off'])
                 self.win.after(0, lambda t=track['label'], v=value: messagebox.showerror(
                     'Audio scan failed', f'{t}:\n{v}', parent=self.win))
         if self.still_found:
             self.show_still_clips()
+        self.show_working()
         if all(t['envelope'] is not None or 'failed' in str(t['status'].cget('text')) for t in self.tracks):
             busy = self.busy
             for button in (self.render_button, self.cuts_button, self.queue_button):
@@ -1155,17 +1182,22 @@ class Editor:
                     section['thumb_title_color'] = job.get('title_color')
                 self.back_from_review(thumb)
 
-            self.win.withdraw()
             # The thumbnail editor shows (and keeps text out of) where the visualizer will be, and where subtitles go;
             # its red and yellow boxes change the visualizer's size and the subtitles' place right in these.
             thumb['visualizer'] = dict(mode=VISUALIZER[self.visualizer.current()][0], look=self.visualizer_look)
             thumb['subtitles'] = dict(on=bool(self.subtitles.get()), place=self.subtitle_place, colours=dict(self.subtitle_colours))
             screencaps = self.screencaps()
+            # This window stays up until the thumbnail editor is there, so there is never a moment with nothing on screen.
+            self.status.set('Opening the thumbnail editor…')
+            self.win.update_idletasks()
             if action == 'thumbnails':
-                return ThumbnailReview(self.win, jobs, thumb, keep_edits, keep_edits, finish_label='Done', screencaps=screencaps)
-            return ThumbnailReview(self.win, jobs, thumb, lambda: self.send_render(stem, folder, teaser_frames, jobs, thumb),
-                                   keep_edits, screencaps=screencaps,
-                                   finish_label=f'Add {len(jobs)} clips to the queue' if self.queue_only else None)
+                ThumbnailReview(self.win, jobs, thumb, keep_edits, keep_edits, finish_label='Done', screencaps=screencaps)
+            else:
+                ThumbnailReview(self.win, jobs, thumb, lambda: self.send_render(stem, folder, teaser_frames, jobs, thumb),
+                                keep_edits, screencaps=screencaps,
+                                finish_label=f'Add {len(jobs)} clips to the queue' if self.queue_only else None)
+            self.status.set('')
+            return self.win.withdraw()
         self.send_render(stem, folder, teaser_frames, jobs, thumb)
 
     def back_from_review(self, thumb):

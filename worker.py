@@ -114,10 +114,10 @@ def pieces_of(timeline):
     return d.pieces_from(items, timeline.get('markers') or [], int(timeline['start']), d.parse_fps(timeline['fps']))
 
 
-def finish_clip(batch, job, cancel=None, home=None):
+def finish_clip(batch, job, cancel=None, home=None, tell=lambda step: None):
     """Cut one teaser from its rendered full clip, then finish the clip (fade-out, thumbnail). Returns a warning or None.
     With a thumbnail, both files open on it for the clip's chosen seconds and get it as their cover (saved beside them
-    as .png only if asked); the teaser shows "TEASER: N", the full clip only if asked."""
+    as .png only if asked); the teaser shows "TEASER: N", the full clip only if asked. `tell` hears each step begin."""
     fps, output = Fraction(batch['fps']), Path(batch['output'])
     full = output / (job['name'] + '.mp4')
     if not full.is_file():
@@ -127,18 +127,19 @@ def finish_clip(batch, job, cancel=None, home=None):
     # The thumbnail pictures are kept beside the videos only if asked; otherwise they only feed the encodes.
     folder = Path(tempfile.mkdtemp(prefix='audio-sections-thumbs-')) if thumb and not thumb.get('save_png') else output
     try:
-        return _finish_clip(batch, job, full, frames, fps, output, thumb, seconds, folder, cancel, home)
+        return _finish_clip(batch, job, full, frames, fps, output, thumb, seconds, folder, cancel, home, tell)
     finally:
         if folder != output:
             shutil.rmtree(folder, ignore_errors=True)
 
 
-def _finish_clip(batch, job, full, frames, fps, output, thumb, seconds, folder, cancel=None, home=None):
+def _finish_clip(batch, job, full, frames, fps, output, thumb, seconds, folder, cancel=None, home=None, tell=lambda step: None):
     teaser_thumb = full_thumb = None
     # The audio visualizer: on every clip, or only where the thumbnail stands in for the video.
     wanted = batch.get('visualizer', 'off')
     lined = wanted == 'all' or (wanted == 'still' and thumb and job.get('thumb_all'))
     if thumb:
+        tell('drawing its thumbnail')
         width, height = video_size(full)
         from visualizer import area
         label = job.get('label') or ('' if job.get('whole') else f"TEASER: {job['teaser_index']}")
@@ -160,10 +161,12 @@ def _finish_clip(batch, job, full, frames, fps, output, thumb, seconds, folder, 
     try:
         if lined:
             from visualizer import render_strip
+            tell('drawing the visualizer')
             strip = render_strip(full, scratch / 'strip.mkv', width, height, fps, cancel, batch.get('visualizer_style'))
         if batch.get('subtitles'):
             # Words are recognised from the untouched clip and burned into it and its teaser, above the visualizer.
             import subtitles
+            tell('listening for subtitles')
             words, sounds = subtitles.transcribe(full, home, cancel)
             if words or sounds:
                 subs = scratch / 'subs.ass'
@@ -173,10 +176,12 @@ def _finish_clip(batch, job, full, frames, fps, output, thumb, seconds, folder, 
                                 look=textplus.read(batch['subtitle_style']) if batch.get('subtitle_style') else None,
                                 colours=batch.get('subtitle_colours'), place=batch.get('subtitle_place'))
         if not job.get('skip_teaser'):      # the whole-timeline clip only gets a teaser when asked
+            tell('making its teaser')
             make_teaser(full, teaser, job.get('teaser_frames', batch['teaser_frames']), fps, batch['fade'], teaser_thumb,
                         seconds, cancel=cancel, strip=strip, subs=subs,
                         intro=batch.get('intro') if batch.get('intro_teasers') else None)
         # After the teaser, so the teaser is cut from the untouched clip.
+        tell('finishing the video')
         try:
             finish_full(full, frames or job['frames'], fps, batch.get('clip_fade', 0), full_thumb, seconds, cancel=cancel,
                         strip=strip, subs=subs, intro=batch.get('intro') if batch.get('intro_videos') else None)
@@ -233,7 +238,7 @@ class Worker:
             self.queue = json.loads((self.home / 'queue.json').read_text(encoding='utf-8'))
         except (OSError, ValueError):
             self.queue = []
-        self.batches = []
+        self.batches, self.installing = [], False
         self.stage = 'idle'     # idle → editing → rendering → teasers → idle
         self.cancel = threading.Event()
         self.events = queue.Queue()
@@ -254,6 +259,12 @@ class Worker:
         ttk.Label(frame, textvariable=self.message, wraplength=430).pack(anchor='w', pady=(10, 16))
         self.progress = ttk.Progressbar(frame, maximum=100)
         self.progress.pack(fill='x')
+        # What is being done right now, with a bar that keeps moving: one step can take minutes without the count changing.
+        self.doing = tk.StringVar()
+        self.activity = ttk.Frame(frame)
+        ttk.Label(self.activity, textvariable=self.doing, wraplength=430).pack(anchor='w', pady=(12, 4))
+        self.moving = ttk.Progressbar(self.activity, maximum=100)
+        self.moving.pack(fill='x')
         self.button = ttk.Button(frame, text='Stop', command=self.stop)
         self.button.pack(anchor='e', pady=(14, 0))
         self.root.after(250, self.poll)
@@ -280,6 +291,7 @@ class Worker:
         """The window's Check for updates button: ask GitHub straight away, off the window's thread."""
         if self.editor:
             self.editor.status.set('Checking for updates…')
+            self.editor.outside = None
         def work():
             try:
                 self.events.put(('checked', updater.latest()))
@@ -292,6 +304,7 @@ class Worker:
         parent = editor.win if editor else self.window
         if editor:
             editor.status.set('')
+            editor.outside = False
         if isinstance(found, str):
             return messagebox.showerror('Check for updates', found, parent=parent)
         if not found:
@@ -336,7 +349,7 @@ class Worker:
         def work():
             import subtitles
             try:
-                subtitles.ensure(self.home, lambda message, fraction: self.events.put(('speech', message)))
+                subtitles.ensure(self.home, lambda message, fraction: self.events.put(('speech', message, fraction)))
                 self.events.put(('speech_done', 'The subtitle engine is installed. Tick Add subtitles to use it.'))
             except Exception as error:
                 self.events.put(('speech_done', f'The subtitle download stopped: {error} Click Check for updates to resume it.'))
@@ -360,6 +373,17 @@ class Worker:
         self.button.configure(text=button[0], command=button[1] or self.stop)
         self.window.deiconify()
         self.window.lift()
+
+    def show_activity(self):
+        """The moving bar, while clips are rendered or finished or an update is fetched."""
+        if self.stage in ('rendering', 'teasers', 'updating') or self.installing:
+            theme.show_share(self.moving, None)
+            if not self.activity.winfo_manager():
+                self.activity.pack(fill='x', before=self.button)
+        elif self.activity.winfo_manager():
+            self.activity.pack_forget()
+            theme.show_share(self.moving, 0)
+            self.doing.set('')
 
     def done(self, title, message, folder=None):
         self.stage = 'idle'
@@ -612,6 +636,7 @@ class Worker:
         self.finished_names, self.render_over, self.render_problem, self.teasers_made = set(), False, '', 0
         self.render_over_at = self.last_growth = 0.0
         self.queued_note = ''
+        self.doing.set('Waiting for the first clip from Resolve…')
         self.resolve_states, self.resolve_restarts = '', 0
         threading.Thread(target=self.make_teasers, args=(batches,), daemon=True).start()
         if not jobs:
@@ -638,7 +663,7 @@ class Worker:
                 import subtitles
                 if not (subtitles.ready(self.home) and subtitles.sounds_ready(self.home)):       # first use: fetch them
                     log(self.home, 'downloading the speech program and model for subtitles')
-                    subtitles.ensure(self.home, lambda message, fraction: self.events.put(('speech', message)), self.cancel)
+                    subtitles.ensure(self.home, lambda message, fraction: self.events.put(('speech', message, fraction)), self.cancel)
             for batch, job in [(b, j) for b in batches for j in b['jobs']]:
                 media.use_gpu = bool(batch.get('gpu'))
                 full = Path(batch['output']) / (job['name'] + '.mp4')
@@ -650,7 +675,8 @@ class Worker:
                     continue
                 self.events.put(('teaser', job['name']))
                 try:
-                    warning = finish_clip(batch, job, self.cancel, self.home)
+                    warning = finish_clip(batch, job, self.cancel, self.home,
+                                          lambda step, name=job['name']: self.events.put(('doing', f'{name}: {step}…')))
                 except Cancelled:
                     break
                 except Exception as error:      # one bad clip must not stop the teasers of the rest
@@ -658,6 +684,7 @@ class Worker:
                     log(self.home, f'teaser failed: {warning}')
                 warnings += [warning] if warning else []
                 self.events.put(('teaser_done', job['teaser']))
+                self.events.put(('doing', 'Waiting for the next clip from Resolve…'))
         except Exception as error:
             self.events.put(('error', f'{error}\n{traceback.format_exc()}'))
             return
@@ -722,6 +749,7 @@ class Worker:
             return
         try:
             self.step()
+            self.show_activity()
         except Exception:
             # One bad message must never stop the helper: it would miss "render complete" and the teasers.
             log(self.home, 'helper error:\n' + traceback.format_exc())
@@ -729,7 +757,7 @@ class Worker:
 
     def step(self):
         while not self.events.empty():
-            kind, value = self.events.get_nowait()
+            kind, value, *share = self.events.get_nowait()
             if kind == 'progress':
                 self.progress['value'] = value[0] * 100
                 self.message.set(value[1])
@@ -739,8 +767,9 @@ class Worker:
                     log(self.home, value)
                 if self.editor and self.editor.win.winfo_exists():
                     self.editor.status.set(value)
+                    self.editor.outside = share[0] if share else False
                 else:
-                    self.message.set(value)
+                    (self.doing if self.stage in ('rendering', 'teasers') else self.message).set(value)
             elif kind == 'checked':
                 self.root.after(0, self.answer_check, value)     # dialogs never hold up the loop
             elif kind == 'update':
@@ -748,8 +777,10 @@ class Worker:
                     self.offer_update(value)
             elif kind == 'updated':
                 # The new setup now asks this idle helper to exit, replaces it and starts the new one.
-                self.stage = 'idle'
+                self.stage, self.installing = 'idle', True
                 self.message.set('Installing the update. Audio Sections restarts by itself.')
+            elif kind == 'doing':
+                self.doing.set(value)
             elif kind == 'teaser':
                 log(self.home, f'cutting teaser of {value}')
             elif kind == 'teaser_done':

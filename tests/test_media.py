@@ -34,6 +34,14 @@ class MediaTest(unittest.TestCase):
         self.assertEqual(self.active(noise, frames=216), [(1.0, 10.0)])
         self.assertEqual(self.active('{"track_mapping":{"1":{"channel_idx":[1,2],"mute":true}}}'), [])
 
+    def test_a_long_recording_reports_progress_while_it_is_scanned(self):
+        path, told = self.folder / 'long.wav', []
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'sine=d=200:r=8000', str(path)], check=True)
+        item = dict(path=str(path), start=0, end=4800, source_seconds=0.0)
+        media.track_envelope(dict(items=[item]), dict(fps=Fraction(24), start=0, end=4800), progress=told.append)
+        self.assertTrue(any(0 < share < 1 for share in told))
+        self.assertEqual((told, told[-1]), (sorted(told), 1.0))
+
     def test_source_offset_and_unknown_mapping(self):
         # Item uses source 3-8 s at timeline 1 s, so the tone (source 4-6 s) lands at 2-4 s.
         self.assertEqual(self.active(None, source=3.0, frames=120), [(1.0, 6.0)])   # all channels incl. noise

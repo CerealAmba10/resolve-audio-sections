@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.45
+
+- Loading bars wherever Audio Sections is working: scanning audio, looking for still clips before the thumbnail
+  editor opens, drawing thumbnails and getting screencaps, waiting for Resolve, downloads and making a teaser reel.
+- While rendering, a second bar keeps moving and says what is being done to which clip.
+- Review thumbnails: Random background for selected gives the selected thumbnails another picture.
+
 ## 1.44
 
 - The waveform now sits under the audio tracks list, so it stays in view on 1080p screens too.

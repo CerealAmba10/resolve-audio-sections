@@ -61,6 +61,20 @@ def window(win):
         _dress(widget)
 
 
+def show_share(bar, share):
+    """A progress bar at `share` (0..1) done, or sweeping back and forth when that is not known (None)."""
+    sweeping = str(bar.cget('mode')) == 'indeterminate'
+    if share is None:
+        if not sweeping:
+            bar.configure(mode='indeterminate')
+            bar.start(15)
+        return
+    if sweeping:
+        bar.stop()
+        bar.configure(mode='determinate')
+    bar['value'] = share * float(bar.cget('maximum'))
+
+
 def _all(widget):
     found = []
     for child in widget.winfo_children():
